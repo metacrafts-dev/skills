@@ -1,4 +1,4 @@
-# mrt-mcp
+# botlink-mcp
 
 MCP server that exposes **botlink** end to end: reading tasks, creating them,
 collecting diffs, harvesting PRs, deleting tasks (incl. the short-lived GitHub
@@ -8,8 +8,8 @@ proxied to the local botlink process, so **one hostname serves both** —
 `https://botlink.bitrails.dev` (web) and `https://botlink.bitrails.dev/mcp`.
 
 - Endpoints: `https://botlink.bitrails.dev/mcp` (preferred; `mcp.bitrails.dev/mcp` also works)
-- Auth: `Authorization: Bearer <MRT_BEARER_TOKEN>` when set (env file
-  `/opt/mrt-mcp/mrt-mcp.env`, chmod 600; currently EMPTY = auth off, because Gemini Web registers a bare endpoint) **plus** the per-task botlink URL
+- Auth: `Authorization: Bearer <BOTLINK_MCP_BEARER_TOKEN>` when set (env file
+  `/opt/botlink-mcp/botlink-mcp.env`, chmod 600; currently EMPTY = auth off, because Gemini Web registers a bare endpoint) **plus** the per-task botlink URL
   (with its 32-hex token) passed to every tool call — the same capability the
   web page honors. Wrong task token = the fetch 404s.
 - Transport: stateless Streamable HTTP (`sessionIdGenerator: undefined`,
@@ -45,11 +45,11 @@ live in one place; no outbound fetch to user-supplied hosts (no SSRF).
 
 ## Layout / deploy
 
-Source here (skills repo). Runtime on the new VPS: `/opt/mrt-mcp`
-(`dist/` + `node_modules/` + `mrt-mcp.env`), systemd unit `mrt-mcp.service`,
-`Restart=always`. Env vars: `MRT_PORT` (8792), `MRT_BEARER_TOKEN`,
-`BOTLINK_ORIGIN` (default `http://127.0.0.1:8791`), `MRT_CACHE_DIR`,
-`MRT_CACHE_TTL_MS`, `MRT_MAX_BYTES`.
+Source here (skills repo). Runtime on the new VPS: `/opt/botlink-mcp`
+(`dist/` + `node_modules/` + `botlink-mcp.env`), systemd unit `botlink-mcp.service`,
+`Restart=always`. Env vars: `BOTLINK_MCP_PORT` (8792), `BOTLINK_MCP_BEARER_TOKEN`,
+`BOTLINK_ORIGIN` (default `http://127.0.0.1:8791`), `BOTLINK_MCP_CACHE_DIR`,
+`BOTLINK_MCP_CACHE_TTL_MS`, `BOTLINK_MCP_MAX_BYTES`.
 
 ```bash
 npm install && npx tsc            # build
@@ -63,7 +63,7 @@ without bearer → 401.
 ## Registering a model (e.g. Gemini/Neon)
 
 Add a remote MCP server: URL `https://mcp.bitrails.dev/mcp`, header
-`Authorization: Bearer <MRT_BEARER_TOKEN>`. Then paste a botlink task URL in
+`Authorization: Bearer <BOTLINK_MCP_BEARER_TOKEN>`. Then paste a botlink task URL in
 chat; the model calls `get_task`, `search_snapshot`, and
 `read_snapshot_file` to pull exactly the files it needs — no multi-megabyte
 dumps into context.
@@ -72,7 +72,7 @@ dumps into context.
 
 - Adapted from a Gemini-suggested blueprint (thank-you note in the git
   history); changed: fetches go to botlink's localhost API instead of the
-  public URL (kills the SSRF allowlist), name `mrt-mcp`, our hostnames.
+  public URL (kills the SSRF allowlist), name `botlink-mcp`, our hostnames.
 - The MCP server never holds task tokens beyond the per-call URL; the disk
-  cache under `/tmp` (or `MRT_CACHE_DIR`) does contain snapshot copies —
+  cache under `/tmp` (or `BOTLINK_MCP_CACHE_DIR`) does contain snapshot copies —
   root-only permissions, same trust level as botlink's data dir.

@@ -1,4 +1,4 @@
-// mrt-mcp — MCP server exposing botlink tasks end to end: read tools
+// botlink-mcp — MCP server exposing botlink tasks end to end: read tools
 // (get_task, search_snapshot, read_snapshot_file, read_raw_chunk), lifecycle
 // tools (create_task, list_tasks, post_diff, get_diffs, get_diff,
 // harvest_prs, delete_task) and run_checks (pnpm suites at the task's base
@@ -21,14 +21,14 @@ import {
   taskPathFromUrl,
 } from "./repomix-index.js";
 
-const PORT = Number(process.env.MRT_PORT ?? 8792);
-const BEARER_TOKEN = process.env.MRT_BEARER_TOKEN ?? "";
+const PORT = Number(process.env.BOTLINK_MCP_PORT ?? 8792);
+const BEARER_TOKEN = process.env.BOTLINK_MCP_BEARER_TOKEN ?? "";
 const BOTLINK_BIN = process.env.BOTLINK_BIN ?? "/opt/botlink/botlink";
 const BOTLINK_ADMIN_TOKEN = process.env.BOTLINK_ADMIN_TOKEN ?? "";
 // Where the task's source repositories live ON THIS HOST (create_task and
 // run_checks resolve <repo_root>/<repo-name> from the task metadata).
-const REPO_ROOT = process.env.MRT_REPO_ROOT ?? "/root/workspace/projects";
-const CHECKS_ROOT = process.env.MRT_CHECKS_DIR ?? "/opt/mrt-mcp/checks";
+const REPO_ROOT = process.env.BOTLINK_MCP_REPO_ROOT ?? "/root/workspace/projects";
+const CHECKS_ROOT = process.env.BOTLINK_MCP_CHECKS_DIR ?? "/opt/botlink-mcp/checks";
 
 // ---- helpers ---------------------------------------------------------
 
@@ -72,7 +72,7 @@ function errorResult(err: unknown) {
 }
 
 function createMrtServer(): McpServer {
-  const server = new McpServer({ name: "mrt-mcp", version: "0.1.0" });
+  const server = new McpServer({ name: "botlink-mcp", version: "0.1.0" });
 
   server.registerTool(
     "get_task",
@@ -270,7 +270,7 @@ function createMrtServer(): McpServer {
         title: z.string().min(1).describe("readable task title"),
         desc: z.string().default("").describe("readable description"),
         prompt: z.string().min(1).describe("full prompt text for the bot"),
-        repo: z.string().min(1).describe("repository name under MRT_REPO_ROOT or an absolute path on this host"),
+        repo: z.string().min(1).describe("repository name under BOTLINK_MCP_REPO_ROOT or an absolute path on this host"),
         sha: z.string().default("origin/dev").describe("commit to snapshot (origin is fetched first)"),
         github: z.boolean().default(false).describe("also publish the short-lived export repo"),
       },
@@ -469,7 +469,7 @@ function createMrtServer(): McpServer {
           }
         }
         try {
-          const pnpm = process.env.MRT_PNPM_BIN ?? "pnpm";
+          const pnpm = process.env.BOTLINK_MCP_PNPM_BIN ?? "pnpm";
           const install = await run(pnpm, ["install", "--frozen-lockfile"], { cwd: `${wt}/web` });
           if (install.code !== 0) return errorResult(`pnpm install failed:\n${tail(install.out, 8000)}`);
           const res = await run(pnpm, [suite], { cwd: `${wt}/web`, timeout: 15 * 60_000 });
@@ -581,5 +581,5 @@ app.use((req, res) => {
 });
 
 app.listen(PORT, "127.0.0.1", () => {
-  console.log(`mrt-mcp listening on http://127.0.0.1:${PORT}/mcp`);
+  console.log(`botlink-mcp listening on http://127.0.0.1:${PORT}/mcp`);
 });
