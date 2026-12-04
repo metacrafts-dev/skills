@@ -454,9 +454,14 @@ function createMrtServer(): McpServer {
           const co = await run("git", ["-C", repoAbs, "worktree", "add", "--detach", wt, sha]);
           if (co.code !== 0) return errorResult(`worktree: ${co.out.slice(-2000)}`);
         } else {
-          source = `snapshot rebuild (${sha} not on this host)`;
+          // Unpushed WIP base: check out origin/dev for the real lockfile and
+          // tooling files, then overlay every file the snapshot carries (the
+          // snapshot is the exact tree; repomix omits lockfiles, which the
+          // checkout provides).
+          source = `snapshot overlay on origin/dev (${sha} not on this host)`;
+          const co = await run("git", ["-C", repoAbs, "worktree", "add", "--detach", wt, "origin/dev"]);
+          if (co.code !== 0) return errorResult(`worktree: ${co.out.slice(-2000)}`);
           const snap = await fs.readFile(bundle.snapshotPath);
-          await fs.mkdir(wt, { recursive: true });
           for (const f of bundle.files) {
             const dest = `${wt}/${f.path}`;
             await fs.mkdir(dest.slice(0, dest.lastIndexOf("/")), { recursive: true });
@@ -464,7 +469,7 @@ function createMrtServer(): McpServer {
           }
         }
         try {
-          const pnpm = "/opt/node/bin/pnpm";
+          const pnpm = process.env.MRT_PNPM_BIN ?? "pnpm";
           const install = await run(pnpm, ["install", "--frozen-lockfile"], { cwd: `${wt}/web` });
           if (install.code !== 0) return errorResult(`pnpm install failed:\n${tail(install.out, 8000)}`);
           const res = await run(pnpm, [suite], { cwd: `${wt}/web`, timeout: 15 * 60_000 });
