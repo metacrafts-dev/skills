@@ -1,10 +1,14 @@
-// mrt-mcp — read-only MCP server exposing botlink tasks to external AI models
-// (Gemini/Neon, Spark, ...) over Streamable HTTP. Four tools: get_task,
-// search_snapshot, read_snapshot_file, read_raw_chunk. Every response is a
-// plain text block capped well under client limits; the task URL (with its
-// token) is the per-task capability, the same one the botlink web page honors.
+// mrt-mcp — MCP server exposing botlink tasks end to end: read tools
+// (get_task, search_snapshot, read_snapshot_file, read_raw_chunk), lifecycle
+// tools (create_task, list_tasks, post_diff, get_diffs, get_diff,
+// harvest_prs, delete_task) and run_checks (pnpm suites at the task's base
+// commit). This one process ALSO fronts botlink itself: paths other than
+// /mcp and /healthz are proxied to the local botlink service, so
+// botlink.<host> serves both the web API and /mcp from one hostname.
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import http from "node:http";
+import { execFile } from "node:child_process";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -14,10 +18,39 @@ import {
   readByteRange,
   readSnapshotFileSlice,
   searchSnapshot,
+  taskPathFromUrl,
 } from "./repomix-index.js";
 
 const PORT = Number(process.env.MRT_PORT ?? 8792);
 const BEARER_TOKEN = process.env.MRT_BEARER_TOKEN ?? "";
+const BOTLINK_BIN = process.env.BOTLINK_BIN ?? "/opt/botlink/botlink";
+const BOTLINK_ADMIN_TOKEN = process.env.BOTLINK_ADMIN_TOKEN ?? "";
+// Where the task's source repositories live ON THIS HOST (create_task and
+// run_checks resolve <repo_root>/<repo-name> from the task metadata).
+const REPO_ROOT = process.env.MRT_REPO_ROOT ?? "/root/workspace/projects";
+const CHECKS_ROOT = process.env.MRT_CHECKS_DIR ?? "/opt/mrt-mcp/checks";
+
+// ---- helpers ---------------------------------------------------------
+
+function run(cmd: string, args: string[], opts: Record<string, unknown> = {}) {
+  return new Promise<{ code: number; out: string }>((resolve) => {
+    execFile(cmd, args, { timeout: 20 * 60_000, maxBuffer: 8 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+      resolve({ code: err && typeof (err as { code?: number }).code === "number" ? (err as { code: number }).code : err ? 1 : 0, out: `${stdout}${stderr ? (stdout ? "\n" : "") + stderr : ""}` });
+    });
+  });
+}
+
+async function botlinkCLI(args: string[]) {
+  const r = await run(BOTLINK_BIN, args);
+  return { ok: r.code === 0, out: r.out.trim() };
+}
+
+async function botlinkFetch(taskPath: string, tail: string, init?: RequestInit) {
+  const res = await fetch(`${process.env.BOTLINK_ORIGIN ?? "http://127.0.0.1:8791"}${taskPath}${tail}`, init);
+  const text = await res.text();
+  return { status: res.status, ok: res.ok, text };
+}
+
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -225,8 +258,242 @@ function createMrtServer(): McpServer {
     }
   );
 
+  // ---- lifecycle tools ------------------------------------------------
+
+  server.registerTool(
+    "create_task",
+    {
+      title: "Create Botlink Task",
+      description:
+        "Creates a botlink task from a repository ON THIS HOST: snapshot via repomix at a pinned commit, secret-swept. Optionally also publishes the short-lived GitHub export repo (github: true). Returns the task id, the local link and (if github) the repo URL.",
+      inputSchema: {
+        title: z.string().min(1).describe("readable task title"),
+        desc: z.string().default("").describe("readable description"),
+        prompt: z.string().min(1).describe("full prompt text for the bot"),
+        repo: z.string().min(1).describe("repository name under MRT_REPO_ROOT or an absolute path on this host"),
+        sha: z.string().default("origin/dev").describe("commit to snapshot (origin is fetched first)"),
+        github: z.boolean().default(false).describe("also publish the short-lived export repo"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ title, desc, prompt, repo, sha, github }) => {
+      try {
+        const abs = repo.startsWith("/") ? repo : `${REPO_ROOT}/${repo}`;
+        const hasOrigin = await run("git", ["-C", abs, "remote", "get-url", "origin"]);
+        if (hasOrigin.code === 0) {
+          const fr = await run("git", ["-C", abs, "fetch", "-q", "origin"]);
+          if (fr.code !== 0) return errorResult(`git fetch in ${abs} failed:\n${fr.out.slice(-2000)}`);
+        }
+        const tmp = `/tmp/mrt-prompt-${crypto.randomUUID()}`;
+        await fs.writeFile(tmp, prompt, { mode: 0o600 });
+        try {
+          const args = ["create", "-title", title, "-desc", desc, "-prompt", tmp, "-repo", abs, "-sha", sha];
+          if (github) args.push("-github");
+          const { ok, out } = await botlinkCLI(args);
+          if (!ok) return errorResult(out);
+          return textResult(
+            out
+              .split("\n")
+              .map((l) => l.replace("http://HOST:8791", "https://botlink.bitrails.dev"))
+              .join("\n")
+          );
+        } finally {
+          await fs.rm(tmp, { force: true });
+        }
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "list_tasks",
+    {
+      title: "List Botlink Tasks",
+      description: "Lists all tasks (id, created, title, description). Requires the botlink admin token.",
+      inputSchema: { admin_token: z.string().min(1).describe("botlink admin token (BOTLINK_ADMIN_TOKEN)") },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ admin_token }) => {
+      const r = await botlinkFetch("/", "", { headers: { Authorization: `Bearer ${admin_token}` } });
+      if (!r.ok) return errorResult(`botlink index: HTTP ${r.status}`);
+      return textResult(r.text);
+    }
+  );
+
+  server.registerTool(
+    "post_diff",
+    {
+      title: "Post Diff",
+      description: "Posts a git diff (the bot's work) to a botlink task. Same as the page's input box / POST API.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        name: z.string().default("bot").describe("submitter name"),
+        diff: z.string().min(1).describe("the complete git diff"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ url, name, diff }) => {
+      try {
+        const taskPath = taskPathFromUrl(url);
+        const r = await botlinkFetch(taskPath, `diffs?name=${encodeURIComponent(name)}`, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: diff,
+        });
+        if (!r.ok) return errorResult(`post failed: HTTP ${r.status}`);
+        const { text } = await botlinkFetch(taskPath, "diffs");
+        return textResult(r.text.trim() + "\ncurrent diffs: " + text.trim());
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_diffs",
+    {
+      title: "Get Diffs",
+      description: "Lists the diffs posted to a task; or returns one diff's content when name is given.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        name: z.string().optional().describe("exact patch file name to read"),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ url, name }) => {
+      const taskPath = taskPathFromUrl(url);
+      const tail = name ? `diff/${encodeURIComponent(name)}` : "diffs";
+      const r = await botlinkFetch(taskPath, tail);
+      if (!r.ok) return errorResult(`HTTP ${r.status}`);
+      return textResult(r.text);
+    }
+  );
+
+  server.registerTool(
+    "harvest_prs",
+    {
+      title: "Harvest PRs",
+      description: "Pulls new pull-request diffs from a task's short-lived GitHub export repo into the task. Requires the botlink admin token on this host.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        admin_token: z.string().min(1).describe("botlink admin token"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    async ({ url, admin_token }) => {
+      const taskPath = taskPathFromUrl(url);
+      if (admin_token !== BOTLINK_ADMIN_TOKEN) return errorResult("admin token mismatch");
+      const r = await botlinkCLI(["harvest", idFromTaskPath(taskPath)]);
+      return r.ok ? textResult(r.out) : errorResult(r.out);
+    }
+  );
+
+  server.registerTool(
+    "delete_task",
+    {
+      title: "Delete Task",
+      description: "Deletes a botlink task (local + storage box) and, with github: true, its short-lived GitHub export repo first. Requires the botlink admin token.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        admin_token: z.string().min(1).describe("botlink admin token"),
+        github: z.boolean().default(true).describe("also delete the short-lived GitHub repo, if the task has one"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ url, admin_token, github }) => {
+      const taskPath = taskPathFromUrl(url);
+      if (admin_token !== BOTLINK_ADMIN_TOKEN) return errorResult("admin token mismatch");
+      const id = idFromTaskPath(taskPath);
+      if (github) {
+        const c = await botlinkCLI(["cleanup", id]);
+        if (!c.ok) return errorResult(`cleanup: ${c.out}`);
+      }
+      const r = await botlinkCLI(["delete", id]);
+      return r.ok ? textResult(r.out) : errorResult(r.out);
+    }
+  );
+
+  // ---- run_checks -----------------------------------------------------
+
+  let checksBusy = false;
+
+  server.registerTool(
+    "run_checks",
+    {
+      title: "Run Checks",
+      description:
+        "Checks out the task's base commit of its repository ON THIS HOST and runs the web pnpm suites (check, lint, test; pick with suite). One run at a time; results are advisory — the merge gate stays authoritative.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        suite: z.enum(["check", "lint", "test"]).default("check"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    async ({ url, suite }) => {
+      if (checksBusy) return errorResult("another run_checks is in progress; retry later");
+      checksBusy = true;
+      try {
+        const taskPath = taskPathFromUrl(url);
+        const bundle = await loadTaskBundle(url);
+        const page = await botlinkFetch(taskPath, "");
+        const repoName = page.text.match(/<b>Repo:<\/b>\s*<code>([^<]+)<\/code>/)?.[1];
+        const sha = page.text.match(/<b>Base commit:<\/b>\s*<code>([^<]+)<\/code>/)?.[1];
+        if (!repoName || !sha) return errorResult("could not read repo/base commit from the task page");
+        const repoAbs = `${REPO_ROOT}/${repoName}`;
+        const fo = await run("git", ["-C", repoAbs, "fetch", "-q", "origin"]);
+        if (fo.code !== 0) return errorResult(`git fetch in ${repoAbs} failed:\n${fo.out.slice(-2000)}`);
+        await fs.mkdir(CHECKS_ROOT, { recursive: true });
+        const wt = `${CHECKS_ROOT}/${bundle.taskUrl.split("/")[2]}-${suite}`;
+        await run("rm", ["-rf", wt]);
+        // Unpushed WIP commits never reach this host as git objects; fall back
+        // to materializing the task's own snapshot (text-exact for web files).
+        let source = `git worktree @ ${sha}`;
+        const have = await run("git", ["-C", repoAbs, "cat-file", "-e", `${sha}^{commit}`]);
+        if (have.code === 0) {
+          const co = await run("git", ["-C", repoAbs, "worktree", "add", "--detach", wt, sha]);
+          if (co.code !== 0) return errorResult(`worktree: ${co.out.slice(-2000)}`);
+        } else {
+          source = `snapshot rebuild (${sha} not on this host)`;
+          const snap = await fs.readFile(bundle.snapshotPath);
+          await fs.mkdir(wt, { recursive: true });
+          for (const f of bundle.files) {
+            const dest = `${wt}/${f.path}`;
+            await fs.mkdir(dest.slice(0, dest.lastIndexOf("/")), { recursive: true });
+            await fs.writeFile(dest, snap.subarray(f.startByte, f.endByte));
+          }
+        }
+        try {
+          const pnpm = "/opt/node/bin/pnpm";
+          const install = await run(pnpm, ["install", "--frozen-lockfile"], { cwd: `${wt}/web` });
+          if (install.code !== 0) return errorResult(`pnpm install failed:\n${tail(install.out, 8000)}`);
+          const res = await run(pnpm, [suite], { cwd: `${wt}/web`, timeout: 15 * 60_000 });
+          return textResult(
+            `# run_checks suite=${suite} repo=${repoName} source=${source} exit=${res.code}\n\n${tail(res.out, 30_000)}`
+          );
+        } finally {
+          await run("rm", ["-rf", wt]);
+          await run("git", ["-C", repoAbs, "worktree", "prune"]);
+        }
+      } catch (err) {
+        return errorResult(err);
+      } finally {
+        checksBusy = false;
+      }
+    }
+  );
+
   return server;
 }
+
+function tail(s: string, n: number) {
+  return s.length > n ? `…[${s.length - n} chars trimmed]\n` + s.slice(-n) : s;
+}
+
+function idFromTaskPath(p: string) {
+  return p.split("/")[2] ?? "";
+}
+
 
 function bearerAuth(req: Request, res: Response, next: NextFunction) {
   if (!BEARER_TOKEN) return next();
@@ -283,6 +550,30 @@ app.post("/mcp", bearerAuth, ensureAcceptHeader, async (req, res) => {
 app.get("/mcp", (_req, res) => res.status(405).send("Method Not Allowed"));
 app.delete("/mcp", (_req, res) => res.status(405).send("Method Not Allowed"));
 app.get("/healthz", (_req, res) => res.json({ ok: true }));
+
+// Everything else on this hostname IS botlink (web pages, raw files, diff
+// POSTs): pipe the request to the local botlink service unchanged, so one
+// hostname serves both the site and /mcp.
+const BOTLINK_UPSTREAM = new URL(process.env.BOTLINK_ORIGIN ?? "http://127.0.0.1:8791");
+app.use((req, res) => {
+  const up = http.request(
+    {
+      hostname: BOTLINK_UPSTREAM.hostname,
+      port: BOTLINK_UPSTREAM.port,
+      path: req.url,
+      method: req.method,
+      headers: { ...req.headers, host: `${BOTLINK_UPSTREAM.hostname}:${BOTLINK_UPSTREAM.port}` },
+    },
+    (ur) => {
+      res.writeHead(ur.statusCode ?? 502, ur.headers);
+      ur.pipe(res);
+    }
+  );
+  up.on("error", () => {
+    if (!res.headersSent) res.status(502).send("botlink upstream down");
+  });
+  req.pipe(up);
+});
 
 app.listen(PORT, "127.0.0.1", () => {
   console.log(`mrt-mcp listening on http://127.0.0.1:${PORT}/mcp`);
