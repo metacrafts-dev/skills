@@ -6,8 +6,8 @@ communication with my tools" surface; more tools can be added beside these.
 
 - Endpoint: `https://mcp.bitrails.dev/mcp` (new VPS, behind the same
   cloudflared tunnel as botlink; origin `127.0.0.1:8792`)
-- Auth: static `Authorization: Bearer <MRT_BEARER_TOKEN>` (env file
-  `/opt/mrt-mcp/mrt-mcp.env`, chmod 600) **plus** the per-task botlink URL
+- Auth: `Authorization: Bearer <MRT_BEARER_TOKEN>` when set (env file
+  `/opt/mrt-mcp/mrt-mcp.env`, chmod 600; currently EMPTY = auth off, because Gemini Web registers a bare endpoint) **plus** the per-task botlink URL
   (with its 32-hex token) passed to every tool call — the same capability the
   web page honors. Wrong task token = the fetch 404s.
 - Transport: stateless Streamable HTTP (`sessionIdGenerator: undefined`,
