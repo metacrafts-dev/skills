@@ -19,24 +19,59 @@ proxied to the local botlink process, so **one hostname serves both** —
 
 Read tools (safe for any model):
 
+| Tool | Caller | What it does |
+| --- | --- | --- |
+| `get_task` | model | round guidance + prompt + task metadata + the indexed file manifest (paginated) |
+| `search_snapshot` | model | substring/regex search across snapshot files, context snippets |
+| `read_snapshot_file` | model | one file, line-sliced, capped, with `next_start_line` |
+| `read_snapshot_files` | model | BATCH: up to 10 files in one call; even per-file budget; per-file truncation + `next_start_line` |
+| `read_raw_chunk` | model | byte-range pagination over prompt/snapshot |
+| `get_diffs` | harness | list a task's posted diffs, or read one by name |
+| `get_draft_diff` | model | the draft overlay's unified git diff vs the base snapshot (check before completing) |
+
+Lifecycle tools — **model side** (the web model working the task):
+
 | Tool | What it does |
 | --- | --- |
-| `get_task` | prompt + task metadata + the indexed file manifest (paginated) |
-| `search_snapshot` | substring/regex search across snapshot files, context snippets |
-| `read_snapshot_file` | one file, line-sliced, capped, with `next_start_line` |
-| `read_raw_chunk` | byte-range pagination over prompt/snapshot |
-| `get_diffs` | list a task's posted diffs, or read one by name |
+| `task_status` | report `delivered` → `started` → `progress` (end every round with it) → `completed`/`failed` events |
+| `apply_edits` | ONE call per round with ALL edits: whole-file `content`, exact `search`+`replace` (must match exactly once), or `delete:true`; all-or-nothing — a 422 comes back as readable per-edit errors to fix and retry |
+| `complete_task` | submit the draft (an empty draft is noted and skipped) then mark `completed` with the summary as note; returns the stored diff name |
 
-Lifecycle tools (for the harness that owns the work):
+Lifecycle tools — **harness side** (the Claude Code session that owns the task):
 
 | Tool | What it does |
 | --- | --- |
-| `create_task` | snapshot a repo on this host at a commit (repomix, secret-swept), optionally publish the short-lived GitHub repo; returns the public link |
+| `create_task` | snapshot a repo on this host at a commit (repomix, secret-swept) with `source_session`/`root_dir`/`model_hint` meta; publishes the short-lived GitHub export repo by default (`github: true`); returns task id, link, GitHub repo URL and the wait command |
 | `list_tasks` | all tasks (needs the botlink admin token) |
-| `post_diff` | post a git diff to a task (what the page's input box does) |
+| `post_diff` | post a raw git diff to a task (legacy channel; web models use `apply_edits` instead) |
 | `harvest_prs` | pull new PR diffs from the task's GitHub export repo (admin token) |
+| `pickup_task` | mark the task `picked_up` (who=harness) and delete the task's GitHub export repo via `botlink cleanup <id>` (always run; the CLI itself skips repo-less tasks and is idempotent when the repo is already gone) |
 | `delete_task` | delete the task (local + storage box; with `github: true` the export repo first — admin token) |
 | `run_checks` | worktree at the task's base commit + `pnpm install` + one web suite (`check`/`lint`/`test`), one run at a time; ADVISORY — the merge gate stays authoritative |
+
+### Harness flow (create → wait → review → pickup)
+
+1. `create_task` — returns the task link (relay it to the human → web model), the
+   GitHub repo URL, and a `wait:` command.
+2. Run the wait command as a **visible background job** (Claude Code: Bash
+   `run_in_background`) — it long-polls (`GET .../wait`) until the model reaches a
+   terminal state (`completed`/`failed`/`picked_up`) or times out.
+3. `get_diffs` — read the stored diff and review it.
+4. `pickup_task` — marks the task `picked_up` and deletes the GitHub export repo
+   (`botlink cleanup <id>`; the CLI skips repo-less tasks itself).
+5. Optionally `run_checks`; `delete_task` when done with the task.
+
+### Round guidance
+
+Sent as the MCP server `instructions` (initialize response) and prepended to
+every `get_task` output:
+
+> Web chats fail after about 40 tool calls per turn: work in rounds of at most 30 tool calls.
+> - First call task_status with state=delivered, then state=started.
+> - Batch reads with read_snapshot_files (up to 10 files in one call) instead of repeated read_snapshot_file calls.
+> - Batch ALL of a round's edits into ONE apply_edits call.
+> - End each round with task_status state=progress and a note like "Round N: did X; next Y", then stop and tell the user "Round N done — reply continue".
+> - When finished, check your work with get_draft_diff, then call complete_task with a short summary.
 
 Every response is a plain `text` block capped ≤ ~45 KB (client-safe).
 Task reads go through botlink's LOCAL API (`BOTLINK_ORIGIN`) and lifecycle
@@ -64,9 +99,11 @@ without bearer → 401.
 
 Add a remote MCP server: URL `https://mcp.bitrails.dev/mcp`, header
 `Authorization: Bearer <BOTLINK_MCP_BEARER_TOKEN>`. Then paste a botlink task URL in
-chat; the model calls `get_task`, `search_snapshot`, and
-`read_snapshot_file` to pull exactly the files it needs — no multi-megabyte
-dumps into context.
+chat; the model follows the server `instructions` (round guidance): reports
+`task_status delivered`/`started`, reads exactly what it needs
+(`get_task`, `search_snapshot`, batched `read_snapshot_files`) — no multi-megabyte
+dumps into context — and ships its work with one batched `apply_edits` call per
+round, finishing with `get_draft_diff` + `complete_task`.
 
 ## Design notes
 
