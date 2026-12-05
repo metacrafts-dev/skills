@@ -1,0 +1,23 @@
+[Unit]
+Description=botlink — private prompt/snapshot/diff links for coding bots
+After=network-online.target
+
+[Service]
+User=botlink
+Group=botlink
+EnvironmentFile=/opt/botlink/botlink.env
+Environment=RCLONE_CONFIG=/opt/botlink/rclone.conf
+ExecStart=/opt/botlink/botlink serve
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/opt/botlink/data
+
+[Install]
+WantedBy=multi-user.target

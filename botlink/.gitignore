@@ -1,0 +1,4 @@
+botlink
+data/
+*.env
+rclone.conf
