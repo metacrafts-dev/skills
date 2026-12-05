@@ -144,7 +144,10 @@ func TestPanelNewestFirst(t *testing.T) {
 	}
 }
 
-func TestDeriveState(t *testing.T) {
+// TestDeriveStatePanelView keeps the deriveState cases the panel code was
+// written against (P4 authored them against its build stub). events_test.go
+// has the full table for P1's real implementation.
+func TestDeriveStatePanelView(t *testing.T) {
 	cases := []struct {
 		name      string
 		evs       []event

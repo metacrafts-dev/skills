@@ -524,10 +524,10 @@ func TestWaitTaskSemaphore(t *testing.T) {
 
 func TestSyncArgs(t *testing.T) {
 	cases := []struct {
-		name            string
-		src, dst        string
-		isFile          bool
-		want            []string
+		name     string
+		src, dst string
+		isFile   bool
+		want     []string
 	}{
 		{
 			"file goes copyto (exact remote path, no nesting)",

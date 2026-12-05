@@ -47,6 +47,8 @@ Every write to these files is followed by `syncUp(id, <sub>)` like the existing 
 | `POST draft/submit` | query `name=<who>` | Generates the diff, stores it via the existing `storePatch` as a posted diff, `200 {"ok":true,"diff":"<stored file name>"}`; `409` if the draft is empty |
 | `POST diffs` (existing) | — | Now also validated: `git apply --check` against the base files reconstructed from the snapshot. On failure: `422` + the git error text; nothing stored |
 
+`wait` is capped at 64 concurrent waiters (503 when full); run it on the box that serves the public link.
+
 **Base content** of a path = its file body in `snapshot.txt`. The format is repomix plain: blocks of
 `================\nFile: <path>\n================\n<content>` (see `botlink-mcp/src/repomix-index.ts` for
 the reference parser). Parsing lives in `botlink/snapshot.go`:
@@ -69,7 +71,7 @@ apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefi
 - The GitHub export repo contains the **real file tree from the parsed snapshot** (exactly what was secret-swept),
   plus `PROMPT.md` (the prompt) and `README.md`. The README explains how to work: send edits through the MCP
   `apply_edits` tool, or through `POST <link>/edits`; a PR is also accepted and gets harvested.
-- `botlink sweep -older 72h`: for every task with a GitHub repo that is in state `picked_up`, or `completed` and older than 24 h, or older than the `-older` value, run the existing cleanup.
+- `botlink sweep -older 72h`: for every task with a GitHub repo that is in state `picked_up`, or `completed`/`failed` and older than 24 h, or older than the `-older` value, run the existing cleanup.
   A systemd timer unit (`botlink-sweep.service` + `.timer`, hourly) is committed in `botlink/` but **not installed**.
 
 ## MCP tools (botlink-mcp; all proxy the HTTP routes above via BOTLINK_ORIGIN, plus the task URL)
