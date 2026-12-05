@@ -76,7 +76,7 @@ apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefi
 - `GET /panel/t/{id}` — detail page: description, meta, the escaped prompt, the events timeline, drafts (who, files changed, link to the draft diff), posted diffs, the task link and the GitHub repo.
 - `GET /panel/api/tasks` — the same data as JSON.
 - Auth: either an `Authorization: Bearer <BOTLINK_ADMIN_TOKEN>` header, or the `botlink_admin` cookie.
-  `GET /panel?key=<token>` checks the key in constant time, then sets the cookie (HttpOnly, Secure, SameSite=Strict, Path=/panel, 30 days) and redirects to `/panel`. Anything else gets 404.
+  `GET /panel?key=<token>` checks the key in constant time, then sets the cookie (HttpOnly, Secure, SameSite=Strict, Path=/panel, 30 days) and redirects to `/panel`. An unauthenticated `GET /panel` shows a key form (401) that `POST /panel` (form field `key`) checks the same way; other panel routes without auth get 404.
 - Pages auto-refresh every 15 s (`<meta http-equiv="refresh">`). No JavaScript framework; stdlib `html/template`.
 
 ## CLI

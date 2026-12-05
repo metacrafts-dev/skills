@@ -121,8 +121,12 @@ curl -sf "$B/wait?timeout=60" \
 
 echo "== panel: admin gate, key login, cookie, api, detail"
 PB="http://127.0.0.1:$PORT/panel"
-[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB")" = 404 ] || fail "panel open without auth"
-[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB?key=wrong")" = 404 ] || fail "panel wrong key not 404"
+curl -s "$PB" | grep -q "$ID" && fail "panel list leaks without auth"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB")" = 401 ] || fail "panel without auth not 401 login form"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB?key=wrong")" = 401 ] || fail "panel wrong key not 401"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -d key=wrong "$PB")" = 401 ] || fail "panel POST wrong key not 401"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -d "key=$ADMIN" "$PB")" = 303 ] || fail "panel POST right key not 303"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB/t/$ID")" = 404 ] || fail "panel detail open without auth"
 curl -s -H "Authorization: Bearer $ADMIN" "$PB" | grep -q "$ID" || fail "panel bearer list missing task id"
 R=$(curl -s -D - -o /dev/null "$PB?key=$ADMIN")
 echo "$R" | head -1 | grep -q ' 303 ' || fail "panel?key not 303: $(head -1 <<<"$R")"

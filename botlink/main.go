@@ -1029,6 +1029,7 @@ func cmdServe() error {
 	mux.HandleFunc("GET /help", helpPage)
 	mux.HandleFunc("GET /help/", helpPage)
 	mux.HandleFunc("GET /panel", panelHome)
+	mux.HandleFunc("POST /panel", panelLoginPost)
 	mux.HandleFunc("GET /panel/t/{id}", panelTask)
 	mux.HandleFunc("GET /panel/api/tasks", panelAPITasks)
 	mux.HandleFunc("GET /robots.txt", robots)

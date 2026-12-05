@@ -74,13 +74,27 @@ func TestPanelKeyLogin(t *testing.T) {
 			t.Errorf("key login cookie %q missing %q", ck, want)
 		}
 	}
-	// wrong key and no auth stay hidden
+	// wrong key and no auth get the login form (401), never the list
 	for _, tc := range []struct{ url string }{{"/panel?key=wrong"}, {"/panel"}} {
 		w := httptest.NewRecorder()
 		panelHome(w, httptest.NewRequest("GET", tc.url, nil))
-		if w.Code != http.StatusNotFound {
-			t.Errorf("%s: code = %d, want 404", tc.url, w.Code)
+		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `name="key"`) {
+			t.Errorf("%s: code = %d, want 401 login form", tc.url, w.Code)
 		}
+	}
+	// form POST: wrong key → form again; right key → 303 + cookie
+	post := func(key string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/panel", strings.NewReader("key="+key))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		panelLoginPost(w, r)
+		return w
+	}
+	if w := post("wrong"); w.Code != http.StatusUnauthorized || strings.Contains(w.Header().Get("Set-Cookie"), "botlink_admin") {
+		t.Errorf("wrong POST key: code = %d, cookie %q", w.Code, w.Header().Get("Set-Cookie"))
+	}
+	if w := post("panel-key-token"); w.Code != http.StatusSeeOther || !strings.Contains(w.Header().Get("Set-Cookie"), "botlink_admin=panel-key-token") {
+		t.Errorf("right POST key: code = %d", w.Code)
 	}
 	// the cookie then authenticates the list page
 	r := httptest.NewRequest("GET", "/panel", nil)

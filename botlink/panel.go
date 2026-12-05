@@ -60,7 +60,7 @@ func panelHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !adminOK(r) {
-		notFound(w)
+		panelLoginForm(w, "")
 		return
 	}
 	var b strings.Builder
@@ -69,6 +69,28 @@ func panelHome(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeStr(w, 200, "text/html; charset=utf-8", b.String())
+}
+
+// panelLoginForm is what an unauthenticated /panel shows: a key form that POSTs
+// back to /panel (a POST keeps the key out of URLs and proxy logs). 401, not 404.
+func panelLoginForm(w http.ResponseWriter, msg string) {
+	harden(w)
+	writeStr(w, http.StatusUnauthorized, "text/html; charset=utf-8", `<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>botlink panel</title>
+<body style="font-family:system-ui;max-width:24rem;margin:4rem auto">
+<h1>botlink panel</h1>`+template.HTMLEscapeString(msg)+`
+<form method="post" action="/panel"><label>Admin key<br>
+<input type="password" name="key" autocomplete="current-password" required autofocus style="width:100%"></label>
+<p><button type="submit">Open panel</button></p></form></body>`)
+}
+
+// panelLoginPost answers the form: right key → cookie + 303 to /panel.
+func panelLoginPost(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err == nil && panelKeyLogin(w, r, r.PostFormValue("key")) {
+		return
+	}
+	panelLoginForm(w, "<p style=\"color:#b00\">Wrong key.</p>")
 }
 
 // panelRow is one line of the list page and one object of /panel/api/tasks.
