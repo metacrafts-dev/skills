@@ -27,6 +27,7 @@ npx skills add metacrafts-dev/skills
 | [`research-prompt`](custom-skills/skills/research-prompt) | Turn a research question into a precise, delegable prompt |
 | [`orchestrate`](custom-skills/skills/orchestrate) | Multi-model delegate orchestration with lanes, relays and gates |
 | [`refine-and-execute-prompt`](custom-skills/skills/refine-and-execute-prompt) | Refine a prompt then decompose and execute it with verification |
+| [`connect-to-pc`](custom-skills/skills/connect-to-pc) | Connect to Mohamed's Windows PC over Tailscale SSH and repair the Browser MCP relay chain |
 
 ## Adding a skill
 

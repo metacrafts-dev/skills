@@ -9,7 +9,7 @@
 	"plugins": [
 		{
 			"name": "custom-skills",
-			"description": "Custom skills: telegram-ping, refactor-prompt, research-prompt, orchestrate, refine-and-execute-prompt",
+			"description": "Custom skills: telegram-ping, refactor-prompt, research-prompt, orchestrate, refine-and-execute-prompt, connect-to-pc",
 			"author": {
 				"name": "mrt"
 			},
