@@ -1,0 +1,83 @@
+# botlink task lifecycle, edits and panel — contract
+
+Shared contract for parcels P1–P6. Every worker codes against THIS file; do not change
+names, routes, JSON field names or file names without the orchestrator.
+
+## Why
+- Web models (Gemini Neon via MCP, Meta Spark via HTTP) hand-write unified diffs badly.
+  They now send **whole files or search/replace edits**; botlink keeps a **draft overlay**
+  per (task, model) and generates the real `git diff` itself.
+- Every task always has both channels: the botlink link (prompt, snapshot, HTTP API; synced to the
+  storage box) **and** a short-lived public GitHub repo holding the **real file tree**, which Gemini
+  imports without spending MCP tool calls.
+- A harness (Claude Code session) creates the task, the human relays the link to a web model,
+  the model reports status, and the harness waits on a long-poll and picks the result up.
+
+## Files in a task dir (`$BOTLINK_DIR/tasks/<id>/`)
+Existing: `task.json`, `prompt.md`, `snapshot.txt`, `diffs/*.patch`.
+**Never add fields to `task.json`.** The old VPS runs an older binary that rewrites it and drops unknown fields.
+New:
+- `meta.json`: `{"source_session":"…","root_dir":"…","model_hint":"…"}` (written once at create; empty strings allowed for model_hint).
+- `events.jsonl`: append-only, one JSON object per line:
+  `{"ts":"<RFC3339 UTC>","state":"<state>","who":"<name>","note":"<text>","pct":<0-100 or -1>}`
+- `drafts/<who>/files/<repo-relative path>`: full new content of each changed or added file.
+- `drafts/<who>/deleted.txt`: repo-relative paths deleted in the draft, one per line.
+
+`<who>` is the name the model gives: `[a-z0-9._-]{1,40}` after lowercasing; anything else is rejected with 400.
+Paths must be clean and relative: reject an absolute path, any `..` segment, a backslash or a NUL with 400.
+Size limits: 2 MB per file and 16 MB per edits request.
+Every write to these files is followed by `syncUp(id, <sub>)` like the existing diffs code.
+
+## States
+`created` → `delivered` → `started` → (`progress`)* → `completed` | `failed` → `picked_up`.
+- `created` is written by `botlink create`. `picked_up` is set by the harness. `delivered`/`started`/`progress`/`completed`/`failed` are set by the model.
+- Current state = the state of the last event whose state is not `progress`, or `progress` if a
+  progress event came after it. Current pct = the pct of the last event with pct ≥ 0, else -1.
+- Transitions are not enforced beyond: unknown state → 400; `picked_up` only via POST (not the GET form).
+
+## HTTP routes (all under `/t/{id}/{token}/`, token-gated exactly like the existing routes)
+| Method & path | Body / query | Response |
+|---|---|---|
+| `POST status` | JSON `{"state","who","note","pct"}` (`pct` optional, default -1; note ≤ 4000 chars) | `200 {"ok":true,"state":<current>,"pct":<current>}` |
+| `GET status/set` | query `state, who, note, pct` (for crawler-style fetchers) | same as POST; rejects `picked_up` |
+| `GET status` | — | `200 {"state","pct","meta":{…},"events":[…],"drafts":{"<who>":<files changed>}}` |
+| `GET wait` | query `until` (default `completed`; matches `completed`/`failed`/`picked_up` or later), `timeout` seconds (default 600, max 14400) | Long-poll. Re-check the events file every 2 s. Return `200` + the `GET status` JSON once the state is terminal, else `408` + the same JSON when the timeout is hit |
+| `POST edits` | query `name=<who>`; JSON `{"edits":[E…]}` where E is `{"path","content"}` (write whole file) or `{"path","search","replace"}` (search must match **exactly once** in the current draft-or-base content) or `{"path","delete":true}` | All-or-nothing. `200 {"ok":true,"files_changed":N}`, or `422 {"ok":false,"errors":[{"index":i,"path":p,"error":"…"}]}` with nothing written |
+| `GET draft` | query `name=<who>` | `200 text/plain` unified git diff of the draft vs the base snapshot (empty body if no changes) |
+| `POST draft/submit` | query `name=<who>` | Generates the diff, stores it via the existing `storePatch` as a posted diff, `200 {"ok":true,"diff":"<stored file name>"}`; `409` if the draft is empty |
+| `POST diffs` (existing) | — | Now also validated: `git apply --check` against the base files reconstructed from the snapshot. On failure: `422` + the git error text; nothing stored |
+
+**Base content** of a path = its file body in `snapshot.txt`. The format is repomix plain: blocks of
+`================\nFile: <path>\n================\n<content>` (see `botlink-mcp/src/repomix-index.ts` for
+the reference parser). Parsing lives in `botlink/snapshot.go`:
+`func parseSnapshot(b []byte) (map[string]string, error)`.
+**Diff generation:** in a temp dir, `git init`, write the base files for the touched paths, commit,
+apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefixes; new files and deletes included). Remove the temp dir.
+
+## Admin panel (admin-token gated; never list task tokens without it)
+- `GET /panel` — HTML list, newest first. Columns: id, title, source_session, model_hint, state, pct, last event time, and a GitHub link if there is a repo.
+- `GET /panel/t/{id}` — detail page: description, meta, the escaped prompt, the events timeline, drafts (who, files changed, link to the draft diff), posted diffs, the task link and the GitHub repo.
+- `GET /panel/api/tasks` — the same data as JSON.
+- Auth: either an `Authorization: Bearer <BOTLINK_ADMIN_TOKEN>` header, or the `botlink_admin` cookie.
+  `GET /panel?key=<token>` checks the key in constant time, then sets the cookie (HttpOnly, Secure, SameSite=Strict, Path=/panel, 30 days) and redirects to `/panel`. Anything else gets 404.
+- Pages auto-refresh every 15 s (`<meta http-equiv="refresh">`). No JavaScript framework; stdlib `html/template`.
+
+## CLI
+- `botlink create` gets new flags `-source <session name>` (required), `-root <dir>` (defaults to `-repo`) and `-model <hint>`.
+  `-github` now **defaults to true**; `-github=false` opts out. Writes `meta.json` and a `created` event.
+  Existing output lines stay as they are, plus one new line: `wait: curl -s "http://127.0.0.1:<port>/t/<id>/<token>/wait?timeout=14400"`.
+- The GitHub export repo contains the **real file tree from the parsed snapshot** (exactly what was secret-swept),
+  plus `PROMPT.md` (the prompt) and `README.md`. The README explains how to work: send edits through the MCP
+  `apply_edits` tool, or through `POST <link>/edits`; a PR is also accepted and gets harvested.
+- `botlink sweep -older 72h`: for every task with a GitHub repo that is in state `picked_up`, or `completed` and older than 24 h, or older than the `-older` value, run the existing cleanup.
+  A systemd timer unit (`botlink-sweep.service` + `.timer`, hourly) is committed in `botlink/` but **not installed**.
+
+## MCP tools (botlink-mcp; all proxy the HTTP routes above via BOTLINK_ORIGIN, plus the task URL)
+- `create_task`: new required parameters `source_session` and `root_dir`, optional `model_hint`; `github` defaults to true. It returns the link, the GitHub repo and the wait command.
+- `task_status(url, who, state, note?, pct?)` posts a status event.
+- `apply_edits(url, who, edits[])`.
+- `get_draft_diff(url, who)`.
+- `complete_task(url, who, summary)`: draft/submit (skipped if the draft is empty), then the `completed` status with summary as the note.
+- `pickup_task(url)` (harness side): `picked_up` status, then `botlink cleanup <id>` if the task has a GitHub repo.
+- `read_snapshot_files(url, paths[≤10], max_lines_each?)`: batch read.
+- **Round guidance.** It goes in the server `instructions` and at the top of the `get_task` output: web chats fail after about 40 tool calls per turn. Work in rounds of **≤ 30 calls**. First call `task_status delivered`, then `started`. Batch reads with `read_snapshot_files` and batch all of a round's edits into **one** `apply_edits`. End each round with `task_status progress` and a note "Round N: did X; next Y", then stop and tell the user "Round N done — reply continue". When finished, check with `get_draft_diff`, then `complete_task`.
