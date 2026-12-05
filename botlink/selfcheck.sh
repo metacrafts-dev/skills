@@ -5,7 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 WORK=$(mktemp -d) && trap 'rm -rf "$WORK"' EXIT
-PORT=25791
+PORT=${SELFCHECK_PORT:-25791}
+BIN=${BOTLINK_BIN:-$PWD/botlink}  # never the live /opt binary
 export BOTLINK_DIR="$WORK/data" BOTLINK_PORT=$PORT BOTLINK_BIND=127.0.0.1 BOTLINK_REMOTE=selfcheck-nonexistent:
 fail() { echo "SELF-FAIL: $1"; exit 1; }
 
@@ -17,13 +18,13 @@ echo 'do the thing' > "$WORK/prompt.md"
 
 # 1. secret sweep must refuse a planted credential
 echo 'token ghp_abcdefghijklmnopqrstuvwx1234' > secret.txt && git add . && git commit -qm two
-/opt/botlink/botlink create --title "Sweep Test" --prompt "$WORK/prompt.md" \
+"$BIN" create --title "Sweep Test" --prompt "$WORK/prompt.md" \
   --repo "$WORK/repo" >"$WORK/out" 2>"$WORK/err" && fail "sweep did not refuse" || true
 grep -q 'secret pattern' "$WORK/err" || fail "wrong refusal reason: $(cat "$WORK/err")"
 git rm -q secret.txt && git commit -qm three
 
 # 2. create succeeds and reports a link
-/opt/botlink/botlink create --title "Self Check Task" --desc "verify routes" \
+"$BIN" create --title "Self Check Task" --desc "verify routes" \
   --prompt "$WORK/prompt.md" --repo "$WORK/repo" >"$WORK/out" || fail "create failed"
 grep -q '^created ' "$WORK/out" || fail "no created line: $(cat "$WORK/out")"
 ID=$(grep -o '[0-9]*-self-check-task[a-z0-9-]*' "$WORK/out" | head -1)
@@ -31,7 +32,7 @@ TOK=$(python3 -c "import json;print(json.load(open('$BOTLINK_DIR/tasks/$ID/task.
 [ ${#TOK} -eq 32 ] || fail "token not 32 hex"
 
 # 3. serve and exercise routes
-/opt/botlink/botlink serve >/dev/null 2>&1 & SRV=$!
+"$BIN" serve >/dev/null 2>&1 & SRV=$!
 trap 'kill $SRV 2>/dev/null; rm -rf "$WORK"' EXIT
 for i in $(seq 1 30); do curl -sf "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.3; done
 B="http://127.0.0.1:$PORT/t/$ID/$TOK"

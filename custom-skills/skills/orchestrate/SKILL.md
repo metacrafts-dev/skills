@@ -2,7 +2,7 @@
 name: orchestrate
 description: Rules of execution — plan in the main session, run everything else through the delegate fleet at maximum safe parallelism, orchestrate host resources, clean up. Invoked by hand.
 disable-model-invocation: true
-argument-hint: "[load=N] [quota=wait|rotate] — load: max % of box resources (default 50); quota: on a 5h quota drain, wait for the reset (default) or rotate work to the swarm lane"
+argument-hint: "[mode=delegate|subagent|hybrid] [helper=<delegate>] [load=N] [quota=wait|rotate] — mode: who fills the lanes (default delegate; hybrid's helper defaults to agy); load: max % of box resources (default 50); quota: on a 5h quota drain, wait for the reset (default) or rotate work to the swarm lane"
 ---
 
 # Orchestrate
@@ -12,13 +12,13 @@ argument-hint: "[load=N] [quota=wait|rotate] — load: max % of box resources (d
 **The main session knows, thinks, decides, and orchestrates — the fleet performs.**
 It orchestrates implementation, review, and hardening; it never performs them. No typing code, no running tests, builds, or gate commands, no digesting raw code or data in this session — a job, however small, belongs to a worker. Context here is the scarcest resource: a minute spent performing what a worker could perform is waste. Fill every lane before doing work inline.
 
-**The main session delegates the work — including the heavy actions of reviewing and hardening.** Relays (`/opencode-delegate` and its kin) carry all implementation; sub-agents/delegates carry every helper job — pre-calculations, summaries, reports, gate and test runs, and consuming code or data to return it in a required shape (flash and swarm lanes); everything runs in parallel, every lane filled. **Planning and orchestration both target the maximum concurrent delegates available: every lane at cap, refilled the moment a worker reports — with the host-load gates (admission, heavy slots, envelope) as the only ceiling, never caution. The gates watch the host's CPU and RAM against the load threshold and queue every heavy build/test/run through its slot to hold the box just under it — code dispatch never queues behind them.** The main session reads only the final report the delegates hand back. Its context is a precious and scarce resource, preserved maximally by delegating any work that would fill it — and the pricier the model, the stricter this holds (the priciest seat — reviewer or consultant — reads reports, never raw input).
+**The main session delegates the work — including the heavy actions of reviewing and hardening.** Workers (see Modes) carry all implementation; sub-agents/delegates carry every helper job — pre-calculations, summaries, reports, gate and test runs, and consuming code or data to return it in a required shape (flash and swarm lanes); everything runs in parallel, every lane filled. **Planning and orchestration both target the maximum concurrent delegates available: every lane at cap, refilled the moment a worker reports — with the host-load gates (admission, heavy slots, envelope) as the only ceiling, never caution. The gates watch the host's CPU and RAM against the load threshold and queue every heavy build/test/run through its slot to hold the box just under it — code dispatch never queues behind them.** The main session reads only the final report the delegates hand back. Its context is a precious and scarce resource, preserved maximally by delegating any work that would fill it — and the pricier the model, the stricter this holds (the priciest seat — reviewer or consultant — reads reports, never raw input).
 
 **Consulting a smarter model is a decision point, not a hand-off.** The session consults the decision-responsible model — the registry's decision maker if reachable in this harness, else the smartest model actually available — only at genuine decision points, over whatever channel the harness offers: a native bg-agent running that model, or a delegate relay. None smarter than this session reachable → the decision stays here. Carefully: batch the questions, send a brief (findings, options, recommendation) rather than raw context, then proceed on the answer.
 
 ## Fleet
 
-Lanes are fixed; who fills them is not. The model registry — `<repo>/.agents/orch-models.md` if present, else `models.md` beside this skill — names per lane the model, cap, quota and drain drill. Read it once at invocation and again on any quota event; edit it freely (models change monthly — it is the human's call, re-point via `/delegate-setup`).
+Lanes are fixed; who fills them is not — the mode sets who (see Modes). The model registry — `<repo>/.agents/orch-models.md` if present, else `models.md` beside this skill — names per lane the model, cap, quota and drain drill. Read it once at invocation and again on any quota event; edit it freely (models change monthly — it is the human's call, re-point via `/delegate-setup`).
 
 | Lane | Work |
 |------|------|
@@ -28,6 +28,14 @@ Lanes are fixed; who fills them is not. The model registry — `<repo>/.agents/o
 | reviewer and decision maker | heavy review passes and genuine decision points that would burn main-session context |
 
 Caps are per lane. Aim for every lane at cap — 10+ concurrent workers is normal; the load ceiling and the capacity gate (below), not caution, set the limit. An idle lane is waste.
+
+## Modes
+
+`mode=` sets who fills the lanes; loop, caps, gates, briefs and report contract stay identical in every mode. Omitted → `delegate`.
+
+- **delegate** — the configured delegate skills fill the lanes, per the registry and `/delegate-setup`.
+- **subagent** — this harness's native sub-agents fill the lanes: same briefs, same caps, the registry's delegate bindings giving way to the harness's own sub-agent models; each sub-agent's report stands in for the relay's `result.json`.
+- **hybrid** — sub-agents fill the lanes as above, plus one helper delegate — `helper=<delegate>` or named in the ask, default `agy` — written into every brief as that sub-agent's implementer for heavy runs. The helper answers to the sub-agent that summoned it; this session supervises sub-agents and helper runs alike.
 
 ## Loop
 
@@ -58,6 +66,8 @@ This session supervises a cluster orchestrator like any relay: no fire-and-forge
 ## Resources
 
 `/orchestrate load=N` — N is the ceiling: the maximum share of the box's resources, as a percentage, the fleet may consume. Omitted → `load=50`. N sets the appetite; the gates are the floor and hold at every N: at low N keep fewer lanes hot and dispatch in smaller waves; at high N fill every lane to cap.
+
+`mode=delegate|subagent|hybrid` and `helper=<delegate>` — who fills the lanes, and hybrid's helper delegate; see Modes.
 
 This skill names gates, not paths. The active repo/session binds them — declare the binding commands in the repo's AGENTS.md or the host config; where nothing is declared, the session improvises equivalents with these semantics before any heavy work, degrading to one heavy lane at a time:
 
