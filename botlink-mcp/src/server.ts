@@ -57,6 +57,15 @@ async function botlinkCLI(args: string[]) {
   return { ok: r.code === 0, out: r.out.trim() };
 }
 
+// cleanupSkippable reports whether a failed `botlink cleanup <id>` is the
+// idempotent no-op case: the task has no GitHub repo (created without
+// --github). An already-deleted repo is already exit 0 in the CLI itself
+// (ghRepoGone in botlink/github.go); anything else stays a hard error.
+// Shared by pickup_task and delete_task.
+function cleanupSkippable(out: string): boolean {
+  return /no github repo/.test(out);
+}
+
 async function botlinkFetch(taskPath: string, tail: string, init?: RequestInit) {
   const res = await fetch(`${process.env.BOTLINK_ORIGIN ?? "http://127.0.0.1:8791"}${taskPath}${tail}`, init);
   const text = await res.text();
@@ -516,12 +525,19 @@ function createMrtServer(): McpServer {
       const taskPath = taskPathFromUrl(url);
       if (admin_token !== BOTLINK_ADMIN_TOKEN) return errorResult("admin token mismatch");
       const id = idFromTaskPath(taskPath);
+      let skipLine = "";
       if (github) {
         const c = await botlinkCLI(["cleanup", id]);
-        if (!c.ok) return errorResult(`cleanup: ${c.out}`);
+        if (!c.ok) {
+          // pickup_task's rule: a task without a GitHub repo has nothing to
+          // clean — skip the cleanup and still delete the task itself.
+          if (!cleanupSkippable(c.out)) return errorResult(`cleanup: ${c.out}`);
+          skipLine = "no GitHub export repo on this task; cleanup skipped";
+        }
       }
       const r = await botlinkCLI(["delete", id]);
-      return r.ok ? textResult(r.out) : errorResult(r.out);
+      if (!r.ok) return errorResult(r.out);
+      return textResult(r.out + (skipLine ? `\n${skipLine}` : ""));
     }
   );
 
@@ -735,7 +751,7 @@ function createMrtServer(): McpServer {
         const c = await botlinkCLI(["cleanup", id]);
         const cleanupLine = c.ok
           ? `github cleanup ok: ${c.out || "done"}`
-          : /no github repo/.test(c.out)
+          : cleanupSkippable(c.out)
             ? "no GitHub export repo on this task; cleanup skipped"
             : `github cleanup failed: ${c.out}`;
         return textResult(`picked_up: ${r.text.trim()}\n${cleanupLine}`);

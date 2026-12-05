@@ -29,6 +29,10 @@ export interface TaskBundle {
 }
 
 const DELIMITER = "================";
+// The end-of-codebase trailer repomix appends after the last file: a line of
+// 64 '=' framing "End of Codebase" (snapTrailer in botlink/snapshot.go).
+const TRAILER = "=".repeat(64);
+const TRAILER_NAME = "End of Codebase";
 const KNOWN_SECTIONS = new Set([
   "File Summary",
   "Directory Structure",
@@ -82,6 +86,8 @@ async function fetchToFile(url: string, destPath: string): Promise<Buffer> {
  *   ================
  *   File: src/example.ts
  *   ================
+ * A 64-'=' "End of Codebase" trailer after the last file ends it (mirrors
+ * botlink/snapshot.go), so the last file does not swallow the trailer.
  */
 export function indexRepomixPlainBuffer(buf: Buffer): FileEntry[] {
   const lineStarts: number[] = [];
@@ -105,6 +111,10 @@ export function indexRepomixPlainBuffer(buf: Buffer): FileEntry[] {
   const lineText = (idx: number) =>
     buf.subarray(lineStarts[idx], lineEnds[idx]).toString("utf8");
 
+  const isTrailerLine = (idx: number) =>
+    lineEnds[idx] - lineStarts[idx] === TRAILER.length &&
+    lineText(idx) === TRAILER;
+
   const entries: FileEntry[] = [];
   let currentPath: string | null = null;
   let currentStartByte = 0;
@@ -124,6 +134,17 @@ export function indexRepomixPlainBuffer(buf: Buffer): FileEntry[] {
   };
 
   for (let i = 0; i < lineStarts.length; i++) {
+    // the 64-'=' "End of Codebase" trailer ends the last file
+    if (
+      i + 2 < lineStarts.length &&
+      isTrailerLine(i) &&
+      lineText(i + 1) === TRAILER_NAME &&
+      isTrailerLine(i + 2)
+    ) {
+      closeCurrent(lineStarts[i], i);
+      i += 2;
+      continue;
+    }
     if (
       i + 2 < lineStarts.length &&
       lineEnds[i] - lineStarts[i] === DELIMITER.length &&
