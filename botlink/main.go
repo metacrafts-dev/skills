@@ -9,6 +9,7 @@
 //
 //	botlink create -title "..." [-desc "..."] -prompt FILE -repo PATH [-sha REF]
 //	botlink serve
+//	botlink sweep [-older 72h] [-dry-run]
 package main
 
 import (
@@ -297,11 +298,9 @@ func cmdCreate(args []string) int {
 		fmt.Fprintf(os.Stderr, "error: repomix failed: %v\n", err)
 		return 2
 	}
-	for _, pat := range secretPats {
-		if pat.MatchString(snapshot) {
-			fmt.Fprintf(os.Stderr, "error: secret pattern %s found in snapshot; refusing to publish\n", pat)
-			return 3
-		}
+	if pat := secretHit([]byte(snapshot)); pat != nil {
+		fmt.Fprintf(os.Stderr, "error: secret pattern %s found in snapshot; refusing to publish\n", pat)
+		return 3
 	}
 
 	var promptBody []byte
@@ -313,6 +312,10 @@ func cmdCreate(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: read prompt: %v\n", err)
 		return 2
+	}
+	if pat := secretHit(promptBody); pat != nil {
+		fmt.Fprintf(os.Stderr, "error: secret pattern %s found in prompt; refusing to publish\n", pat)
+		return 3
 	}
 
 	// The 4-hex suffix keeps two boxes creating the same title on the same day
@@ -343,19 +346,10 @@ func cmdCreate(args []string) int {
 	t := task{ID: id, Title: *title, Description: *desc, Token: newToken(),
 		Created: time.Now().Format("2006-01-02 15:04 MST"),
 		Repo:    filepath.Base(*repo), BaseSHA: commit}
-	if *github {
-		gr, err := publishGithub(t, tdir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: github publish failed (task kept locally): %v\n", err)
-			return 2
-		}
-		t.GithubRepo = gr
-	}
 	raw, _ := json.MarshalIndent(t, "", " ")
 	if !write("prompt.md", promptBody) || !write("snapshot.txt", []byte(snapshot)) || !write("task.json", raw) {
 		return 2
 	}
-	syncUp(id, "")
 	if err := writeMeta(id, map[string]string{
 		"source_session": src,
 		"root_dir":       *root,
@@ -375,6 +369,26 @@ func cmdCreate(args []string) int {
 			fmt.Fprintf(os.Stderr, "warning: chown events.jsonl failed: %v\n", err)
 		}
 	}
+	if *github {
+		// publishGithub reads prompt.md/snapshot.txt from tdir, so it must run
+		// after the writes above; saveTask then records the repo name.
+		gr, err := publishGithub(t, tdir)
+		if err != nil {
+			if gr != "" { // the repo was created: don't strand an empty public orphan
+				if dout, derr := run("gh", "repo", "delete", gr, "--yes"); derr != nil && !ghRepoGone(errText(dout, derr)) {
+					fmt.Fprintf(os.Stderr, "warning: delete of half-published repo %s: %v: %s\n", gr, derr, dout)
+				}
+			}
+			fmt.Fprintf(os.Stderr, "error: github publish failed (task kept locally): %v\n", err)
+			return 2
+		}
+		t.GithubRepo = gr
+		if err := saveTask(&t); err != nil {
+			fmt.Fprintf(os.Stderr, "error: save task.json: %v (github repo %s is live; delete manually)\n", err, gr)
+			return 2
+		}
+	}
+	syncUp(id, "")
 	fmt.Printf("created %s\n", id)
 	fmt.Printf("link: http://HOST:%s/t/%s/%s\n", port, id, t.Token)
 	fmt.Printf("wait: curl -s \"http://127.0.0.1:%s/t/%s/%s/wait?timeout=14400\"\n", port, id, t.Token)
@@ -410,12 +424,9 @@ func publishGithub(t task, tdir string) (string, error) {
 			return name, fmt.Errorf("%v: %s", err, out)
 		}
 	}
-	readme := "Files for the bot task:\n- prompt.md - the task instructions (read this first)\n" +
-		"- snapshot.txt - the whole repository as one text file (repomix plain style, base commit " +
-		t.BaseSHA + ")\n\nOpen a pull request against this repo with your changes when done.\n"
-	os.WriteFile(filepath.Join(tmp, "README.md"), []byte(readme), 0o644)
-	os.WriteFile(filepath.Join(tmp, "prompt.md"), mustRead(filepath.Join(tdir, "prompt.md")), 0o644)
-	os.WriteFile(filepath.Join(tmp, "snapshot.txt"), mustRead(filepath.Join(tdir, "snapshot.txt")), 0o644)
+	if err := writeExportTree(tmp, t, tdir); err != nil {
+		return name, err
+	}
 	for _, c := range [][]string{{"git", "add", "."}, {"git", "commit", "-qm", "bot task export"},
 		{"git", "branch", "-M", "main"}} {
 		if out, err := run2(tmp, c[0], c[1:]...); err != nil {
@@ -592,9 +603,14 @@ func cmdCleanup(id string) int {
 		fmt.Fprintln(os.Stderr, "error: task has no github repo")
 		return 2
 	}
+	// Idempotent: sweep may race or repeat; a repo that is already gone is fine.
+	// gh writes errors to stderr and run() captures stdout only, so match on both.
 	if out, err := run("gh", "repo", "delete", t.GithubRepo, "--yes"); err != nil {
-		fmt.Fprintf(os.Stderr, "error: gh repo delete: %v: %s\n", err, out)
-		return 2
+		full := errText(out, err)
+		if !ghRepoGone(full) {
+			fmt.Fprintf(os.Stderr, "error: gh repo delete: %v: %s\n", err, full)
+			return 2
+		}
 	}
 	t.GithubRepo = ""
 	if err := saveTask(t); err != nil {
@@ -1006,7 +1022,7 @@ func logRequest(next http.Handler) http.Handler {
 func main() {
 	log.SetFlags(log.LstdFlags)
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: botlink create|serve")
+		fmt.Fprintln(os.Stderr, "usage: botlink create|serve|sweep")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -1030,12 +1046,14 @@ func main() {
 			os.Exit(2)
 		}
 		os.Exit(cmdDelete(os.Args[2]))
+	case "sweep":
+		os.Exit(cmdSweep(os.Args[2:]))
 	case "serve":
 		if err := cmdServe(); err != nil {
 			log.Fatal(err)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: botlink create|serve")
+		fmt.Fprintln(os.Stderr, "usage: botlink create|serve|sweep")
 		os.Exit(2)
 	}
 }

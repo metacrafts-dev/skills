@@ -1,0 +1,24 @@
+# Runs `botlink sweep` hourly: deletes the short-lived GitHub export repos of
+# tasks whose lifecycle is over. Committed for reference, NOT installed; see
+# botlink/README.md ("Sweep") for the install commands.
+# No ProtectHome (unlike botlink.service): gh reads its token from the botlink
+# user's home config for `gh repo delete`. ProtectSystem=full (not strict) for
+# the same reason.
+[Unit]
+Description=botlink sweep — clean up finished short-lived GitHub export repos
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=botlink
+Group=botlink
+EnvironmentFile=/opt/botlink/botlink.env
+Environment=RCLONE_CONFIG=/opt/botlink/rclone.conf
+ExecStart=/opt/botlink/botlink sweep -older 72h
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/opt/botlink/data

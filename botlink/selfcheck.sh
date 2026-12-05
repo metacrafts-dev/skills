@@ -51,12 +51,16 @@ N=$(curl -sf "$B/diffs" | python3 -c "import json,sys;print(len(json.load(sys.st
 FIRST=$(curl -sf "$B/diffs" | python3 -c "import json,sys;print(json.load(sys.stdin)[0])")
 curl -sf "$B/diff/$FIRST" | grep -q 'a/a.txt' || fail "diff download wrong"
 
+# 5. sweep -dry-run exits 0 against the selfcheck data dir (no repos: no gh, nothing to do)
+"$BIN" sweep -dry-run >"$WORK/sweep" || fail "sweep -dry-run failed: $(cat "$WORK/sweep")"
+grep -q 'cleanup' "$WORK/sweep" && fail "sweep wanted to clean a fresh task: $(cat "$WORK/sweep")" || true
+
 echo "== extras"
 curl -sf "http://127.0.0.1:$PORT/help" | grep -q 'how it works' || fail "help page missing"
 AT=$(openssl rand -hex 4)
 curl -sf "http://127.0.0.1:$PORT/" -H "Authorization: Bearer $AT" >/dev/null 2>&1 && fail "index open without admin token" || true
 
-echo "SELF-OK: sweep refused, create ok, page/prompt/snapshot ok, bad token 404, 2 diffs posted+listed+downloaded, help+robots+admin-gate ok"
+echo "SELF-OK: sweep refused, create ok, page/prompt/snapshot ok, bad token 404, 2 diffs posted+listed+downloaded, help+robots+admin-gate ok, sweep -dry-run ok"
 
 echo "== v2 extras: GET submit + diffs on page + help backlink + robots allow"
 D=$(printf -- '--- a/a.txt\n+++ b/a.txt\n@@ -x +x @@\n-x\n+y\n' | python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.stdin.read()))")
