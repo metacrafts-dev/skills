@@ -19,13 +19,13 @@ echo 'do the thing' > "$WORK/prompt.md"
 # 1. secret sweep must refuse a planted credential
 echo 'token ghp_abcdefghijklmnopqrstuvwx1234' > secret.txt && git add . && git commit -qm two
 "$BIN" create --title "Sweep Test" --prompt "$WORK/prompt.md" \
-  --repo "$WORK/repo" >"$WORK/out" 2>"$WORK/err" && fail "sweep did not refuse" || true
+  --repo "$WORK/repo" -source selfcheck -github=false >"$WORK/out" 2>"$WORK/err" && fail "sweep did not refuse" || true
 grep -q 'secret pattern' "$WORK/err" || fail "wrong refusal reason: $(cat "$WORK/err")"
 git rm -q secret.txt && git commit -qm three
 
 # 2. create succeeds and reports a link
 "$BIN" create --title "Self Check Task" --desc "verify routes" \
-  --prompt "$WORK/prompt.md" --repo "$WORK/repo" >"$WORK/out" || fail "create failed"
+  --prompt "$WORK/prompt.md" --repo "$WORK/repo" -source selfcheck -github=false >"$WORK/out" || fail "create failed"
 grep -q '^created ' "$WORK/out" || fail "no created line: $(cat "$WORK/out")"
 ID=$(grep -o '[0-9]*-self-check-task[a-z0-9-]*' "$WORK/out" | head -1)
 TOK=$(python3 -c "import json;print(json.load(open('$BOTLINK_DIR/tasks/$ID/task.json'))['token'])")
@@ -64,3 +64,48 @@ curl -sf "$B/submit?name=neon-get&diff=$D" | grep -q '^accepted as ' || fail "GE
 curl -sf "$B/" | grep -q 'neon-get' || fail "posted diffs not listed on page"
 curl -sf "$B/" | grep -q 'href="/help"' || fail "help backlink missing"
 curl -sf "http://127.0.0.1:$PORT/robots.txt" | grep -q 'Allow: /' || fail "robots not open"
+
+echo "== lifecycle: create meta+event, status, status/set, wait"
+"$BIN" create --title "Bad Source" --prompt "$WORK/prompt.md" \
+  --repo "$WORK/repo" -source "bad name" -github=false >"$WORK/out2" 2>"$WORK/err2" && fail "bad -source accepted" || true
+grep -q 'bad -source' "$WORK/err2" || fail "wrong -source refusal: $(cat "$WORK/err2")"
+grep -Fq "wait: curl -s \"http://127.0.0.1:$PORT/t/$ID/$TOK/wait?timeout=14400\"" "$WORK/out" \
+  || fail "no wait line: $(cat "$WORK/out")"
+grep -q '"state":"created","who":"selfcheck"' "$BOTLINK_DIR/tasks/$ID/events.jsonl" \
+  || fail "created event missing"
+python3 -c "import json;m=json.load(open('$BOTLINK_DIR/tasks/$ID/meta.json'));assert m=={'source_session':'selfcheck','root_dir':'$WORK/repo','model_hint':''},m" \
+  || fail "meta.json wrong"
+
+S=$(curl -sf "$B/status") || fail "GET status failed"
+echo "$S" | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['state']=='created' and d['pct']==-1 and d['meta'].get('source_session')=='selfcheck' and d['events'] and d['events'][0]['state']=='created' and d['drafts']=={},d" \
+  || fail "initial status wrong: $S"
+
+curl -sf -X POST -H 'Content-Type: application/json' "$B/status" \
+  -d '{"state":"started","who":"neon","note":"begin"}' \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['ok'] and d['state']=='started' and d['pct']==-1,d" \
+  || fail "POST status started failed"
+
+curl -sf "$B/status/set?state=progress&who=neon&note=halfway&pct=40" \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['ok'] and d['state']=='progress' and d['pct']==40,d" \
+  || fail "status/set progress failed"
+
+curl -s -o /dev/null -w '%{http_code}' "$B/status/set?state=picked_up&who=harness" | grep -q 400 \
+  || fail "status/set picked_up not rejected"
+curl -s -o /dev/null -w '%{http_code}' "$B/status/set?state=exploded&who=neon" | grep -q 400 \
+  || fail "status/set bad state accepted"
+curl -s -o /dev/null -w '%{http_code}' "$B/status/set?state=progress&who=bad%20name" | grep -q 400 \
+  || fail "status/set bad who accepted"
+curl -s -o /dev/null -w '%{http_code}' "$B/wait?until=banana" | grep -q 400 \
+  || fail "wait bad until accepted"
+curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/t/$ID/wrongtoken0000000000000000000000/status" | grep -q 404 \
+  || fail "status with wrong token accepted"
+
+curl -s -o /dev/null -w '%{http_code}' "$B/wait?timeout=3" | grep -q 408 \
+  || fail "wait did not 408 on timeout"
+
+curl -sf -X POST -H 'Content-Type: application/json' "$B/status" \
+  -d '{"state":"completed","who":"neon","note":"done","pct":100}' >/dev/null \
+  || fail "POST status completed failed"
+curl -sf "$B/wait?timeout=60" \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['state']=='completed' and d['pct']==100,d" \
+  || fail "wait after completed not 200-now"
