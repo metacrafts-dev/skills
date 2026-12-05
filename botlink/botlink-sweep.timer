@@ -1,0 +1,12 @@
+# Hourly botlink sweep timer. Committed for reference, NOT installed; see
+# botlink/README.md ("Sweep") for the install commands.
+[Unit]
+Description=Run botlink sweep hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=botlink-sweep.service
+
+[Install]
+WantedBy=timers.target

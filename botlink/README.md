@@ -61,29 +61,54 @@ Bot instructions (paste next to the link):
 > `git diff` against the base commit, and POST it to `<link>/diffs?name=<you>`
 > with `Content-Type: text/plain`. Do not push anywhere.
 
-## Scenario 2 — short-lived GitHub repo (bots with a GitHub integration)
+## Scenario 2 — the short-lived GitHub export (on by default)
 
-For bots that cannot web-fetch our host (Gemini/Neon) but read GitHub repos
-directly through their GitHub integration:
+Every task is now also published to GitHub: `create` exports
+`metacrafts-dev/<task-id>-<hex>` (public, unguessable suffix, same secret
+sweep — snapshot, prompt and README all swept, a hit aborts the create)
+unless `-github=false` is passed. The repo is no longer a prompt +
+snapshot dump: it holds the **real file tree** — every file of the parsed
+snapshot, exactly what was secret-swept — plus:
 
-```bash
-set -a; . /opt/botlink/botlink.env; set +a
-/opt/botlink/botlink create -github -title "..." -desc "..." \
-  -prompt p.md -repo /path/to/repo -sha origin/dev
-```
+- `PROMPT.md` — the task instructions (read this first)
+- `README.md` — what this export is (title, base commit) and how to deliver
+  changes: the botlink MCP tools (`task_status`, `read_snapshot_files`,
+  `apply_edits`, `get_draft_diff`, `complete_task`), the HTTP API on the task
+  link (`POST edits`, `POST draft/submit`, `POST status`), or a plain pull
+  request. The task token and link never appear in the README (public repo).
 
-Also creates `metacrafts-dev/<task-id>-<hex>` (public, unguessable suffix,
-same secret sweep) holding `README.md`, `prompt.md`, `snapshot.txt`. The bot
-opens a **pull request** on that repo with its changes. Pull them back with:
+The bot works in rounds of at most 30 tool calls and reports progress between
+rounds. A pull request on the export repo also works and gets harvested:
 
 ```bash
 /opt/botlink/botlink harvest <task-id>     # PR diffs -> task diffs/, idempotent
-/opt/botlink/botlink cleanup <task-id>     # deletes the GitHub repo
+/opt/botlink/botlink cleanup <task-id>     # deletes the GitHub repo only
 ```
 
-The harvested patch is untrusted input like every posted diff: review, apply
-in a worktree, gate. `cleanup` needs the gh token to carry the `delete_repo`
-scope (`gh auth refresh -h github.com -s delete_repo`, one-time, owner).
+### Sweep
+
+`botlink sweep [-older 72h] [-dry-run]` cleans up finished exports: for every
+task that still has a GitHub repo it runs `cleanup` when the state is
+`picked_up`, when `completed`/`failed` happened more than 24 h ago, or when
+the task was created longer ago than `-older`. One line per action;
+`-dry-run` only prints what would happen. The sweep reads the task dirs of
+the box it runs on — it does not pull tasks from the storage box — so install
+the timer on the box that holds the tasks. The timer units are committed here
+but NOT installed — the human installs them with:
+
+```bash
+sudo cp /opt/botlink/botlink-sweep.service /opt/botlink/botlink-sweep.timer /etc/systemd/system/
+sudo -u botlink gh auth login   # one-time; that user's gh token needs delete_repo
+sudo systemctl daemon-reload
+sudo systemctl enable --now botlink-sweep.timer
+systemctl list-timers botlink-sweep.timer   # verify it fires
+```
+
+The harvested patches are untrusted input like every posted diff: review,
+apply in a worktree, gate. `cleanup`/`sweep` need a gh token carrying the
+`delete_repo` scope (`gh auth refresh -h github.com -s delete_repo`, one-time,
+owner); the timer runs as the `botlink` user, so that user's gh must be
+authenticated (see the install steps above).
 
 
 

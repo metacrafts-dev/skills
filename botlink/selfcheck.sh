@@ -18,14 +18,14 @@ echo 'do the thing' > "$WORK/prompt.md"
 
 # 1. secret sweep must refuse a planted credential
 echo 'token ghp_abcdefghijklmnopqrstuvwx1234' > secret.txt && git add . && git commit -qm two
-"$BIN" create --title "Sweep Test" --prompt "$WORK/prompt.md" \
+"$BIN" create --title "Sweep Test" --github=false --prompt "$WORK/prompt.md" \
   --repo "$WORK/repo" >"$WORK/out" 2>"$WORK/err" && fail "sweep did not refuse" || true
 grep -q 'secret pattern' "$WORK/err" || fail "wrong refusal reason: $(cat "$WORK/err")"
 git rm -q secret.txt && git commit -qm three
 
 # 2. create succeeds and reports a link
 "$BIN" create --title "Self Check Task" --desc "verify routes" \
-  --prompt "$WORK/prompt.md" --repo "$WORK/repo" >"$WORK/out" || fail "create failed"
+  --prompt "$WORK/prompt.md" --repo "$WORK/repo" --github=false >"$WORK/out" || fail "create failed"
 grep -q '^created ' "$WORK/out" || fail "no created line: $(cat "$WORK/out")"
 ID=$(grep -o '[0-9]*-self-check-task[a-z0-9-]*' "$WORK/out" | head -1)
 TOK=$(python3 -c "import json;print(json.load(open('$BOTLINK_DIR/tasks/$ID/task.json'))['token'])")
@@ -51,12 +51,16 @@ N=$(curl -sf "$B/diffs" | python3 -c "import json,sys;print(len(json.load(sys.st
 FIRST=$(curl -sf "$B/diffs" | python3 -c "import json,sys;print(json.load(sys.stdin)[0])")
 curl -sf "$B/diff/$FIRST" | grep -q 'a/a.txt' || fail "diff download wrong"
 
+# 5. sweep -dry-run exits 0 against the selfcheck data dir (no repos: no gh, nothing to do)
+"$BIN" sweep -dry-run >"$WORK/sweep" || fail "sweep -dry-run failed: $(cat "$WORK/sweep")"
+grep -q 'cleanup' "$WORK/sweep" && fail "sweep wanted to clean a fresh task: $(cat "$WORK/sweep")" || true
+
 echo "== extras"
 curl -sf "http://127.0.0.1:$PORT/help" | grep -q 'how it works' || fail "help page missing"
 AT=$(openssl rand -hex 4)
 curl -sf "http://127.0.0.1:$PORT/" -H "Authorization: Bearer $AT" >/dev/null 2>&1 && fail "index open without admin token" || true
 
-echo "SELF-OK: sweep refused, create ok, page/prompt/snapshot ok, bad token 404, 2 diffs posted+listed+downloaded, help+robots+admin-gate ok"
+echo "SELF-OK: sweep refused, create ok, page/prompt/snapshot ok, bad token 404, 2 diffs posted+listed+downloaded, help+robots+admin-gate ok, sweep -dry-run ok"
 
 echo "== v2 extras: GET submit + diffs on page + help backlink + robots allow"
 D=$(printf -- '--- a/a.txt\n+++ b/a.txt\n@@ -x +x @@\n-x\n+y\n' | python3 -c "import urllib.parse,sys;print(urllib.parse.quote(sys.stdin.read()))")
