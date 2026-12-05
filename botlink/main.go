@@ -335,6 +335,14 @@ func cmdCreate(args []string) int {
 		return true
 	}
 	os.MkdirAll(filepath.Join(tdir, "diffs"), 0o755)
+	// Exact base bytes for the edits/draft machinery: a git archive of the
+	// pinned commit from the clean clone (base.tar.gz; never served over
+	// HTTP). Written before the chown so the recursive chown covers it.
+	if err := writeGitArchive(work, commit, filepath.Join(tdir, "base.tar.gz")); err != nil {
+		os.Remove(filepath.Join(tdir, "base.tar.gz"))
+		fmt.Fprintf(os.Stderr, "error: write base archive: %v\n", err)
+		return 2
+	}
 	// The CLI usually runs as root but the serving process runs as the
 	// unprivileged "botlink" user; without this chown the service cannot
 	// write posted diffs into CLI-created tasks.
@@ -889,6 +897,19 @@ func acceptPatch(w http.ResponseWriter, t *task, patch []byte, name string) {
 		writeStr(w, 400, "text/plain; charset=utf-8", "empty patch\n")
 		return
 	}
+	// Raw diffs are now validated: git apply --check against the task's base
+	// files (exact bytes from base.tar.gz; the snapshot for old tasks). On
+	// failure 422 with git's error text, nothing stored. Harvested PR diffs
+	// do not pass through here (cmdHarvest stores them via storePatch).
+	base, err := taskBase(t.ID)
+	if err != nil {
+		http.Error(w, "snapshot unavailable", 500)
+		return
+	}
+	if err := checkPatch(base, patch); err != nil {
+		writeStr(w, 422, "text/plain; charset=utf-8", err.Error()+"\n")
+		return
+	}
 	name = nameSan.ReplaceAllString(name, "")
 	if len(name) > 40 {
 		name = name[:40]
@@ -1010,7 +1031,10 @@ func cmdServe() error {
 	mux.HandleFunc("GET /panel/api/tasks", panelAPITasks)
 	mux.HandleFunc("GET /robots.txt", robots)
 	mux.HandleFunc("GET /t/{id}/{token}", taskPage)
-	mux.HandleFunc("GET /t/{id}/{token}/", taskPage) // trailing-slash form; actions below override
+	// trailing-slash form only: with a plain "/..." subtree pattern any
+	// unknown subpath (e.g. /t/id/token/base.tar.gz) would render the page
+	// instead of 404, and no unknown task file may ever be reachable.
+	mux.HandleFunc("GET /t/{id}/{token}/{$}", taskPage)
 	mux.HandleFunc("GET /t/{id}/{token}/prompt", taskFile("prompt.md", "text/plain; charset=utf-8"))
 	mux.HandleFunc("GET /t/{id}/{token}/snapshot", taskFile("snapshot.txt", "text/plain; charset=utf-8"))
 	mux.HandleFunc("GET /t/{id}/{token}/diffs", diffs)
@@ -1021,6 +1045,9 @@ func cmdServe() error {
 	mux.HandleFunc("GET /t/{id}/{token}/status", statusGet)
 	mux.HandleFunc("GET /t/{id}/{token}/status/set", statusSet)
 	mux.HandleFunc("GET /t/{id}/{token}/wait", waitTask)
+	mux.HandleFunc("POST /t/{id}/{token}/edits", editsPost)
+	mux.HandleFunc("GET /t/{id}/{token}/draft", draftGet)
+	mux.HandleFunc("POST /t/{id}/{token}/draft/submit", draftSubmit)
 	addr := bind + ":" + port
 	log.Printf("botlink serving on %s, data %s, remote %s", addr, dir, orDefault(remote, "disabled"))
 	srv := &http.Server{
