@@ -30,6 +30,18 @@ const BOTLINK_ADMIN_TOKEN = process.env.BOTLINK_ADMIN_TOKEN ?? "";
 const REPO_ROOT = process.env.BOTLINK_MCP_REPO_ROOT ?? "/root/workspace/projects";
 const CHECKS_ROOT = process.env.BOTLINK_MCP_CHECKS_DIR ?? "/opt/botlink-mcp/checks";
 
+// Round guidance (lifecycle contract): goes in the MCP server `instructions`
+// AND at the top of every get_task output. Written as direct instructions to
+// the web model, ≤ 12 lines.
+const ROUND_GUIDANCE = [
+  "Web chats fail after about 40 tool calls per turn: work in rounds of at most 30 tool calls.",
+  "- First call task_status with state=delivered, then state=started.",
+  "- Batch reads with read_snapshot_files (up to 10 files in one call) instead of repeated read_snapshot_file calls.",
+  "- Batch ALL of a round's edits into ONE apply_edits call.",
+  '- End each round with task_status state=progress and a note like "Round N: did X; next Y", then stop and tell the user "Round N done — reply continue".',
+  "- When finished, check your work with get_draft_diff, then call complete_task with a short summary.",
+].join("\n");
+
 // ---- helpers ---------------------------------------------------------
 
 function run(cmd: string, args: string[], opts: Record<string, unknown> = {}) {
@@ -72,14 +84,14 @@ function errorResult(err: unknown) {
 }
 
 function createMrtServer(): McpServer {
-  const server = new McpServer({ name: "botlink-mcp", version: "0.1.0" });
+  const server = new McpServer({ name: "botlink-mcp", version: "0.1.0" }, { instructions: ROUND_GUIDANCE });
 
   server.registerTool(
     "get_task",
     {
       title: "Get Botlink Task",
       description:
-        "Fetches a botlink task URL, returns prompt.md and an indexed manifest of files in snapshot.txt.",
+        "Fetches a botlink task URL, returns the round guidance, prompt.md and an indexed manifest of files in snapshot.txt. Batch your file reads with read_snapshot_files (up to 10 files per call).",
       inputSchema: {
         url: z
           .string()
@@ -109,6 +121,9 @@ function createMrtServer(): McpServer {
         const page = filtered.slice(manifest_offset, manifest_offset + manifest_limit);
 
         const sections: string[] = [
+          "# Round guidance",
+          ROUND_GUIDANCE,
+          "",
           "# Task",
           `- task: ${bundle.taskUrl}`,
           `- prompt_bytes: ${bundle.promptBytes}`,
@@ -157,7 +172,7 @@ function createMrtServer(): McpServer {
     {
       title: "Search Snapshot",
       description:
-        "Searches indexed files inside snapshot.txt for a substring or regex; returns matches with line numbers and context.",
+        "Searches indexed files inside snapshot.txt for a substring or regex; returns matches with line numbers and context. Batch the follow-up reads with read_snapshot_files (up to 10 files per call).",
       inputSchema: {
         url: z.string().url().describe("botlink task URL"),
         pattern: z.string().min(1).max(256).describe("Substring or regex pattern"),
@@ -199,7 +214,7 @@ function createMrtServer(): McpServer {
     {
       title: "Read Snapshot File",
       description:
-        "Reads a specific file (or line range) from snapshot.txt using the repomix manifest index.",
+        "Reads a specific file (or line range) from snapshot.txt using the repomix manifest index. Prefer read_snapshot_files to batch up to 10 files in one call.",
       inputSchema: {
         url: z.string().url().describe("botlink task URL"),
         path: z.string().min(1).describe("Exact relative file path from the manifest"),
@@ -258,6 +273,69 @@ function createMrtServer(): McpServer {
     }
   );
 
+  server.registerTool(
+    "read_snapshot_files",
+    {
+      title: "Read Snapshot Files (batch)",
+      description:
+        "Batch read: up to 10 snapshot files in ONE call — prefer this over repeated read_snapshot_file calls. One combined text block with an even per-file budget; per file it states whether it was truncated and the next_start_line.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        paths: z
+          .array(z.string().min(1).describe("exact relative file path from the manifest"))
+          .min(1)
+          .max(10)
+          .describe("up to 10 file paths in one call"),
+        max_lines_each: z.number().int().min(1).default(400).describe("max lines per file (default 400)"),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ url, paths, max_lines_each }) => {
+      try {
+        const bundle = await loadTaskBundle(url);
+        // One overall text cap, split evenly across the requested files
+        // (headers and truncation notes come out of a per-file allowance).
+        const TOTAL_CHARS = 45_000;
+        const HEADER_ALLOWANCE = 160;
+        const perFile = Math.max(1_000, Math.floor((TOTAL_CHARS - paths.length * HEADER_ALLOWANCE) / paths.length));
+        const sections: string[] = [
+          `# Snapshot files (${paths.length} requested, ${perFile} chars budget each)`,
+        ];
+        let truncatedCount = 0;
+        for (const p of paths) {
+          let block: string;
+          try {
+            const slice = await readSnapshotFileSlice(bundle, p, 1, max_lines_each, perFile);
+            // readSnapshotFileSlice always includes line 1; hard-truncate so a
+            // single-line file cannot blow the per-file (and overall) budget.
+            // A cut body must say TRUNCATED even when no next line exists.
+            const cut = slice.text.length > perFile;
+            const body = cut ? slice.text.slice(0, perFile) : slice.text;
+            const truncated = slice.hasMore || cut;
+            const header =
+              `## ${slice.path} (lines ${slice.startLine}..${slice.endLine} of ${slice.totalLines})` +
+              (truncated
+                ? ` — TRUNCATED${slice.nextStartLine ? `, next_start_line=${slice.nextStartLine}` : " (line exceeds the per-file budget)"}`
+                : " — EOF");
+            if (truncated) truncatedCount++;
+            block = `${header}\n${body}`;
+          } catch (err) {
+            block = `## ${p} — ERROR: ${err instanceof Error ? err.message : String(err)}`;
+          }
+          sections.push("", block);
+        }
+        if (truncatedCount > 0) {
+          sections.push(
+            ``, `[${truncatedCount} file(s) truncated; continue per file with read_snapshot_file using its next_start_line.]`
+          );
+        }
+        return textResult(sections.join("\n"));
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
   // ---- lifecycle tools ------------------------------------------------
 
   server.registerTool(
@@ -265,18 +343,21 @@ function createMrtServer(): McpServer {
     {
       title: "Create Botlink Task",
       description:
-        "Creates a botlink task from a repository ON THIS HOST: snapshot via repomix at a pinned commit, secret-swept. Optionally also publishes the short-lived GitHub export repo (github: true). Returns the task id, the local link and (if github) the repo URL.",
+        "Creates a botlink task from a repository ON THIS HOST: snapshot via repomix at a pinned commit, secret-swept, plus the short-lived GitHub export repo (github defaults to true). HARNESS-side: returns the task id, the public link, the GitHub repo URL and the wait command to run as a visible background job.",
       inputSchema: {
         title: z.string().min(1).describe("readable task title"),
         desc: z.string().default("").describe("readable description"),
         prompt: z.string().min(1).describe("full prompt text for the bot"),
         repo: z.string().min(1).describe("repository name under BOTLINK_MCP_REPO_ROOT or an absolute path on this host"),
         sha: z.string().default("origin/dev").describe("commit to snapshot (origin is fetched first)"),
-        github: z.boolean().default(false).describe("also publish the short-lived export repo"),
+        source_session: z.string().min(1).describe("session that creates/owns this task (stored in meta.json)"),
+        root_dir: z.string().min(1).describe("project root dir for the task (stored in meta.json)"),
+        model_hint: z.string().default("").describe("optional hint about the target model (stored in meta.json)"),
+        github: z.boolean().default(true).describe("also publish the short-lived GitHub export repo (default true)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ title, desc, prompt, repo, sha, github }) => {
+    async ({ title, desc, prompt, repo, sha, source_session, root_dir, model_hint, github }) => {
       try {
         const abs = repo.startsWith("/") ? repo : `${REPO_ROOT}/${repo}`;
         const hasOrigin = await run("git", ["-C", abs, "remote", "get-url", "origin"]);
@@ -287,16 +368,46 @@ function createMrtServer(): McpServer {
         const tmp = `/tmp/mrt-prompt-${crypto.randomUUID()}`;
         await fs.writeFile(tmp, prompt, { mode: 0o600 });
         try {
-          const args = ["create", "-title", title, "-desc", desc, "-prompt", tmp, "-repo", abs, "-sha", sha];
-          if (github) args.push("-github");
+          const args = [
+            "create",
+            "-title", title,
+            "-desc", desc,
+            "-prompt", tmp,
+            "-repo", abs,
+            "-sha", sha,
+            "-source", source_session,
+            "-root", root_dir,
+            "-model", model_hint,
+            `-github=${github}`,
+          ];
           const { ok, out } = await botlinkCLI(args);
           if (!ok) return errorResult(out);
-          return textResult(
-            out
+          const norm = (s: string) =>
+            s
               .split("\n")
               .map((l) => l.replace("http://HOST:8791", "https://botlink.bitrails.dev"))
-              .join("\n")
+              .join("\n");
+          const id = out.match(/^created (\S+)$/m)?.[1] ?? "";
+          const link = out.match(/^link: (\S+)$/m)?.[1] ?? "";
+          const githubUrl = out.match(/^github: (\S+)/m)?.[1] ?? "";
+          const waitCmd = out.match(/^wait: (.+)$/m)?.[1]?.trim() ?? "";
+          if (!id || !link) return textResult(norm(out)); // unrecognized output: surface it raw, links normalized
+          const lines = ["# Task created", `- task id: ${id}`, `- link: ${norm(link)}`];
+          if (githubUrl) lines.push(`- github: ${norm(githubUrl)}`);
+          if (waitCmd) {
+            lines.push(`- wait: ${waitCmd}`);
+          } else {
+            // A binary old enough to lack the wait: line also lacks
+            // -source/-root/-model and dies at flag parsing; synthesize the
+            // same command from the parsed link rather than shipping none.
+            const origin = process.env.BOTLINK_ORIGIN ?? "http://127.0.0.1:8791";
+            lines.push(`- wait: curl -s "${origin}${taskPathFromUrl(link)}wait?timeout=14400"`);
+          }
+          lines.push(
+            "",
+            "Run the wait command as a visible background job (Claude Code: Bash run_in_background). It exits when the model completes; then call get_diffs and pickup_task."
           );
+          return textResult(lines.join("\n"));
         } finally {
           await fs.rm(tmp, { force: true });
         }
@@ -325,7 +436,7 @@ function createMrtServer(): McpServer {
     "post_diff",
     {
       title: "Post Diff",
-      description: "Posts a git diff (the bot's work) to a botlink task. Same as the page's input box / POST API.",
+      description: "Posts a git diff (the bot's work) to a botlink task. Same as the page's input box / POST API. Web models: prefer apply_edits (whole files / search+replace, batched in one call).",
       inputSchema: {
         url: z.string().url().describe("botlink task URL"),
         name: z.string().default("bot").describe("submitter name"),
@@ -341,7 +452,7 @@ function createMrtServer(): McpServer {
           headers: { "Content-Type": "text/plain" },
           body: diff,
         });
-        if (!r.ok) return errorResult(`post failed: HTTP ${r.status}`);
+        if (!r.ok) return errorResult(`post failed: HTTP ${r.status}${r.text ? `: ${tail(r.text, 500)}` : ""}`);
         const { text } = await botlinkFetch(taskPath, "diffs");
         return textResult(r.text.trim() + "\ncurrent diffs: " + text.trim());
       } catch (err) {
@@ -411,6 +522,226 @@ function createMrtServer(): McpServer {
       }
       const r = await botlinkCLI(["delete", id]);
       return r.ok ? textResult(r.out) : errorResult(r.out);
+    }
+  );
+
+  server.registerTool(
+    "task_status",
+    {
+      title: "Set Task Status",
+      description:
+        "Reports a lifecycle status event for a task (POST status). States: delivered (I took the task), started (working on it), progress (END EVERY ROUND with this + a note), completed / failed (prefer complete_task for completed). First calls after receiving a task: delivered, then started.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        who: z.string().min(1).max(40).describe("your model name; the server lowercases it and allows [a-z0-9._-] — keep it stable across the task"),
+        state: z.enum(["delivered", "started", "progress", "completed", "failed"]),
+        note: z.string().max(4000).optional().describe('short note; for progress use "Round N: did X; next Y"'),
+        pct: z.number().int().min(0).max(100).optional().describe("optional progress percentage 0-100"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ url, who, state, note, pct }) => {
+      try {
+        const taskPath = taskPathFromUrl(url);
+        const body: Record<string, unknown> = { state, who };
+        if (note !== undefined) body.note = note;
+        if (pct !== undefined) body.pct = pct;
+        const r = await botlinkFetch(taskPath, "status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) return errorResult(`status failed: HTTP ${r.status}${r.text ? `: ${tail(r.text, 500)}` : ""}`);
+        return textResult(r.text.trim());
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "apply_edits",
+    {
+      title: "Apply Edits",
+      description:
+        "Submits edits to the task's draft overlay — batch ALL of a round's edits into ONE call (do not call per file). Each edit is exactly one of: whole-file content, exact search+replace (search must match exactly once), or delete:true. All-or-nothing: on 422 nothing is written and the per-edit errors come back readable — fix and retry with one call.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        who: z.string().min(1).max(40).describe("your model name; the server lowercases it and allows [a-z0-9._-] — keep it stable across the task"),
+        edits: z
+          .array(
+            z.object({
+              path: z.string().min(1).describe("repo-relative file path (no absolute path, no '..')"),
+              content: z.string().optional().describe("MODE write: full new content of the file"),
+              search: z.string().optional().describe("MODE replace: exact text to replace (must match exactly once); requires replace"),
+              replace: z.string().optional().describe("MODE replace: replacement text; requires search"),
+              delete: z.boolean().optional().describe("MODE delete: true to delete the file"),
+            })
+          )
+          .min(1)
+          .describe("all of this round's edits in ONE call"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ url, who, edits }) => {
+      try {
+        const taskPath = taskPathFromUrl(url);
+        // Client-side check (contract): every edit is exactly one of
+        // content | search+replace | delete — reject mixed/incomplete modes
+        // before spending a round trip.
+        const problems: string[] = [];
+        for (let i = 0; i < edits.length; i++) {
+          const e = edits[i];
+          const hasContent = typeof e.content === "string";
+          const hasSearch = typeof e.search === "string";
+          const hasReplace = typeof e.replace === "string";
+          const hasDelete = e.delete === true;
+          const modes = [hasContent, hasSearch || hasReplace, hasDelete].filter(Boolean).length;
+          const label = `edit ${i} (${e.path})`;
+          if (modes === 0) problems.push(`${label}: set exactly one of content, search+replace, or delete:true`);
+          else if (modes > 1) problems.push(`${label}: mixed modes — set exactly ONE of content, search+replace, delete:true`);
+          else if (hasSearch !== hasReplace) problems.push(`${label}: search and replace must be given together`);
+        }
+        if (problems.length > 0) {
+          return errorResult(`edits not sent — fix and retry with ONE apply_edits call:\n${problems.join("\n")}`);
+        }
+        const r = await botlinkFetch(taskPath, `edits?name=${encodeURIComponent(who)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ edits }),
+        });
+        if (r.status === 422) {
+          let msg = `edits rejected, nothing written: HTTP 422`;
+          try {
+            const j = JSON.parse(r.text) as { errors?: Array<{ index: number; path: string; error: string }> };
+            if (Array.isArray(j.errors) && j.errors.length > 0) {
+              msg =
+                "edits rejected, nothing written — fix these and retry with ONE apply_edits call:\n" +
+                j.errors.map((e) => `- edit ${e.index} (${e.path}): ${e.error}`).join("\n");
+            }
+          } catch {
+            // non-JSON 422 body: keep the generic line
+          }
+          return errorResult(msg);
+        }
+        if (!r.ok) return errorResult(`apply_edits failed: HTTP ${r.status}${r.text ? `: ${tail(r.text, 500)}` : ""}`);
+        return textResult(r.text.trim());
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "get_draft_diff",
+    {
+      title: "Get Draft Diff",
+      description:
+        "Reads the unified git diff of your draft overlay vs the base snapshot (GET draft). Call it before complete_task to check your work. Capped like the other reads; says so when truncated.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        who: z.string().min(1).max(40).describe("your model name (the same one used for apply_edits)"),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ url, who }) => {
+      try {
+        const taskPath = taskPathFromUrl(url);
+        const r = await botlinkFetch(taskPath, `draft?name=${encodeURIComponent(who)}`);
+        if (!r.ok) return errorResult(`get_draft_diff failed: HTTP ${r.status}${r.text ? `: ${tail(r.text, 500)}` : ""}`);
+        if (!r.text.trim()) return textResult("(empty draft — no changes recorded for this name yet)");
+        const MAX_CHARS = 45_000;
+        if (r.text.length > MAX_CHARS) {
+          return textResult(
+            r.text.slice(0, MAX_CHARS) + `\n\n[truncated: showing first ${MAX_CHARS} of ${r.text.length} chars of the draft diff]`
+          );
+        }
+        return textResult(r.text);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "complete_task",
+    {
+      title: "Complete Task",
+      description:
+        "Finishes your work: submits the draft overlay (POST draft/submit; an empty draft is noted and skipped) and marks the task completed with your summary as the note. Check with get_draft_diff first.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+        who: z.string().min(1).max(40).describe("your model name (the same one used for apply_edits)"),
+        summary: z.string().min(1).max(4000).describe("short summary of the work done (becomes the completed event's note)"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ url, who, summary }) => {
+      try {
+        const taskPath = taskPathFromUrl(url);
+        const s = await botlinkFetch(taskPath, `draft/submit?name=${encodeURIComponent(who)}`, { method: "POST" });
+        let diffName = "";
+        let submitLine: string;
+        if (s.ok) {
+          try {
+            diffName = (JSON.parse(s.text) as { diff?: string }).diff ?? "";
+          } catch {
+            // non-JSON body: fall through with no diff name
+          }
+          submitLine = diffName ? `stored diff: ${diffName}` : "draft submitted";
+        } else if (s.status === 409) {
+          submitLine = "draft is empty — nothing submitted; marking completed anyway";
+        } else {
+          return errorResult(`draft/submit failed: HTTP ${s.status}${s.text ? `: ${tail(s.text, 500)}` : ""}`);
+        }
+        const c = await botlinkFetch(taskPath, "status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ state: "completed", who, note: summary }),
+        });
+        if (!c.ok) return errorResult(`status completed failed: HTTP ${c.status}${c.text ? `: ${tail(c.text, 500)}` : ""}`);
+        return textResult(`${submitLine}\nstatus: ${c.text.trim()}`);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    "pickup_task",
+    {
+      title: "Pick Up Task",
+      description:
+        "HARNESS-side end of the lifecycle: marks the task picked_up (who=harness) and runs `botlink cleanup <id>` to delete the task's GitHub export repo (the CLI itself skips when there is none). Call after get_diffs shows the model's work.",
+      inputSchema: {
+        url: z.string().url().describe("botlink task URL"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+    async ({ url }) => {
+      try {
+        const taskPath = taskPathFromUrl(url);
+        const id = idFromTaskPath(taskPath);
+        const r = await botlinkFetch(taskPath, "status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ state: "picked_up", who: "harness" }),
+        });
+        if (!r.ok) return errorResult(`picked_up failed: HTTP ${r.status}${r.text ? `: ${tail(r.text, 500)}` : ""}`);
+        // The CLI reads task.json's GithubRepo itself (the status route's meta
+        // is meta.json and carries no repo field), so always run cleanup and
+        // map its "task has no github repo" failure to the skip line. The
+        // cleanup is idempotent for an already-deleted repo (exit 0).
+        const c = await botlinkCLI(["cleanup", id]);
+        const cleanupLine = c.ok
+          ? `github cleanup ok: ${c.out || "done"}`
+          : /no github repo/.test(c.out)
+            ? "no GitHub export repo on this task; cleanup skipped"
+            : `github cleanup failed: ${c.out}`;
+        return textResult(`picked_up: ${r.text.trim()}\n${cleanupLine}`);
+      } catch (err) {
+        return errorResult(err);
+      }
     }
   );
 
@@ -525,9 +856,16 @@ function ensureAcceptHeader(req: Request, _res: Response, next: NextFunction) {
 }
 
 const app = express();
-app.use(express.json({ limit: "1mb" }));
 
-app.post("/mcp", bearerAuth, ensureAcceptHeader, async (req, res) => {
+app.post(
+  "/mcp",
+  bearerAuth,
+  // The lifecycle contract allows 16 MB per POST edits request; the whole
+  // JSON-RPC body has to fit through this parser. Scoped to /mcp (after
+  // auth): proxied botlink routes keep their bodies streaming untouched.
+  express.json({ limit: "20mb" }),
+  ensureAcceptHeader,
+  async (req, res) => {
   // Stateless: one server+transport per request, cleaned up on close.
   const server = createMrtServer();
   const transport = new StreamableHTTPServerTransport({
