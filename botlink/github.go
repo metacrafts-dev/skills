@@ -42,18 +42,27 @@ func errText(out string, err error) string {
 	return out
 }
 
-// writeExportTree materialises the export repo content into dst: the real
-// file tree parsed from the task's snapshot.txt (repomix plain — exactly what
-// was secret-swept), plus PROMPT.md (the prompt) and README.md (how to work).
-// Bad snapshot paths are skipped with a log line, never fatal: the export must
-// still go out. The README never carries the task token or the task link —
-// the repo is public.
+// writeExportTree materialises the export repo content into dst: the swept
+// file tree with the exact base bytes. The SET of exported paths is the keys
+// of parseSnapshot(snapshot.txt) — only files that went through the secret
+// sweep; the CONTENT of each path is its exact bytes from taskBase(t.ID)
+// (base.tar.gz, the git archive of the pinned commit) when the base has the
+// path, else the snapshot text. Repomix output is lossy (it trims whitespace
+// and changes line endings), so a tree built from the snapshot alone differs
+// from the real repo and PRs against it do not apply — hence the base bytes.
+// A path in the snapshot but missing from the base is exported with its
+// snapshot content; paths in the base but not in the snapshot are never
+// exported (they were never swept); base.tar.gz itself is never copied into
+// the export. Bad snapshot paths are skipped with a log line, never fatal:
+// the export must still go out. The README never carries the task token or
+// the task link — the repo is public.
 func writeExportTree(dst string, t task, tdir string) error {
 	readme := exportReadme(t)
 	// the README embeds the task title: sweep it before anything is written
 	if pat := secretHit([]byte(readme)); pat != nil {
 		return fmt.Errorf("secret pattern %s found in export README; refusing to publish", pat)
 	}
+	// the exported path set: only files that went through the secret sweep
 	files, err := parseSnapshot(mustRead(filepath.Join(tdir, "snapshot.txt")))
 	if err != nil {
 		return fmt.Errorf("parse snapshot: %v", err)
@@ -61,11 +70,26 @@ func writeExportTree(dst string, t task, tdir string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("snapshot parsed to zero files; not publishing an empty tree")
 	}
-	wrote := 0
+	// the exact content: base.tar.gz when the task has one, else the same
+	// snapshot parse (old tasks). An unreadable base is not fatal — the
+	// export still goes out on the snapshot's swept content.
+	base, baseErr := taskBase(t.ID)
+	if baseErr != nil {
+		log.Printf("export %s: exact base unavailable, exporting snapshot content: %v", t.ID, baseErr)
+		base = nil
+	}
+	wrote, exact := 0, 0
 	for p, content := range files {
+		if p == "base.tar.gz" { // the task's own archive never rides along
+			log.Printf("export %s: skipping %q", t.ID, p)
+			continue
+		}
 		if !exportPathOK(p) {
 			log.Printf("export %s: skipping bad snapshot path %q", t.ID, p)
 			continue
+		}
+		if b, ok := base[p]; ok {
+			content, exact = b, exact+1
 		}
 		full := filepath.Join(dst, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -76,7 +100,7 @@ func writeExportTree(dst string, t task, tdir string) error {
 		}
 		wrote++
 	}
-	log.Printf("export %s: wrote %d files from the snapshot", t.ID, wrote)
+	log.Printf("export %s: wrote %d files (path set from the snapshot, %d with exact base bytes)", t.ID, wrote, exact)
 	prompt, err := os.ReadFile(filepath.Join(tdir, "prompt.md"))
 	if err != nil {
 		return fmt.Errorf("read prompt: %v", err)

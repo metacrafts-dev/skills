@@ -23,7 +23,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,12 +31,9 @@ import (
 )
 
 const (
-	maxEditFile    = 2 << 20 // 2 MB per file (whole-file write or search/replace result)
+	maxEditFile    = 2 << 20  // 2 MB per file (whole-file write or search/replace result)
 	maxEditRequest = 16 << 20 // 16 MB per edits request (http.MaxBytesReader)
 )
-
-// whoRe is the contract's name rule: [a-z0-9._-]{1,40} after lowercasing.
-var whoRe = regexp.MustCompile(`^[a-z0-9._-]{1,40}$`)
 
 // ---- base content ----
 
@@ -559,8 +555,8 @@ func draftDiff(id, who string, base map[string]string) (string, error) {
 	// Base files needed in the temp repo: every touched path, plus base files
 	// that collide with an overlay path (file vs directory), so the diff can
 	// show those as deletions and git never hits EISDIR.
-	need := map[string]string{}  // base files written into the base commit
-	remov := map[string]bool{}   // of those, the ones the overlay deletes/shadows
+	need := map[string]string{} // base files written into the base commit
+	remov := map[string]bool{}  // of those, the ones the overlay deletes/shadows
 	mark := func(p string) {
 		if c, ok := base[p]; ok {
 			need[p] = c
@@ -823,6 +819,8 @@ func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 }
 
 // draftWho validates the name query parameter the draft routes require.
+// whoRe (declared in events.go) is the contract's name rule:
+// [a-z0-9._-]{1,40} after lowercasing.
 func draftWho(r *http.Request) (string, bool) {
 	who := strings.ToLower(r.URL.Query().Get("name"))
 	if !whoRe.MatchString(who) {

@@ -107,10 +107,10 @@ func overlayContent(t *testing.T, root, id, who, p string) (string, bool) {
 
 func TestMatchEOL(t *testing.T) {
 	cases := []struct {
-		name     string
-		base     string
-		in       string
-		want     string
+		name string
+		base string
+		in   string
+		want string
 	}{
 		{"base LF + trailing newline, write has none: appended", "one\ntwo\n", "x", "x\n"},
 		{"base LF, write already ends with newline: untouched", "one\ntwo\n", "x\n", "x\n"},
@@ -190,7 +190,7 @@ func TestTaskBaseArchiveAndFallback(t *testing.T) {
 	}
 	gitRun(repo, "config", "user.email", "t@t")
 	gitRun(repo, "config", "user.name", "t")
-	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hello\n"), 0o644)  // exact, no blank line
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hello\n"), 0o644) // exact, no blank line
 	os.MkdirAll(filepath.Join(repo, "sub"), 0o755)
 	if err := os.WriteFile(filepath.Join(repo, "sub", "b.txt"), []byte("one\r\ntwo"), 0o644); err != nil {
 		t.Fatal(err) // exact CRLF, no trailing newline
@@ -286,9 +286,9 @@ func TestApplyEditsEOLStyle(t *testing.T) {
 	root := testEnv(t)
 	id := "20260105-eol-task"
 	base := map[string]string{
-		"a.txt":     "one\ntwo\n",     // trailing newline
-		"b.txt":     "one\ntwo",       // no trailing newline
-		"c.txt":     "one\r\ntwo\r\n", // CRLF
+		"a.txt": "one\ntwo\n",     // trailing newline
+		"b.txt": "one\ntwo",       // no trailing newline
+		"c.txt": "one\r\ntwo\r\n", // CRLF
 	}
 	mkTask(t, root, id, base)
 
@@ -304,10 +304,10 @@ func TestApplyEditsEOLStyle(t *testing.T) {
 	}
 	files, _ := readDraft(id, "m")
 	want := map[string]string{
-		"a.txt":     "ONE\n",
-		"b.txt":     "TWO",
-		"c.txt":     "THREE\r\n",
-		"new.txt":   "plain\n",
+		"a.txt":   "ONE\n",
+		"b.txt":   "TWO",
+		"c.txt":   "THREE\r\n",
+		"new.txt": "plain\n",
 	}
 	for p, w := range want {
 		if files[p] != w {
@@ -327,13 +327,13 @@ func TestApplyEditsEOLStyle(t *testing.T) {
 
 func TestApplyEdits(t *testing.T) {
 	cases := []struct {
-		name string
-		edits func() []editReq
-		setup func(t *testing.T, root, id, who string) // prior state, if any
+		name         string
+		edits        func() []editReq
+		setup        func(t *testing.T, root, id, who string) // prior state, if any
 		filesChanged int
-		wantErrs []string // error texts of the 422 entries, in order
-		wantOverlay map[string]string // expected overlay files afterwards (nil: none may exist)
-		wantDeleted []string
+		wantErrs     []string          // error texts of the 422 entries, in order
+		wantOverlay  map[string]string // expected overlay files afterwards (nil: none may exist)
+		wantDeleted  []string
 	}{
 		{
 			name: "whole-file write of a new file",
@@ -365,7 +365,7 @@ func TestApplyEdits(t *testing.T) {
 				return []editReq{{Path: "b.txt", Search: strp("line two"), Replace: strp("LINE TWO")}}
 			},
 			filesChanged: 1,
-			wantOverlay: map[string]string{"b.txt": "line one\nLINE TWO\nline three\n\n"},
+			wantOverlay:  map[string]string{"b.txt": "line one\nLINE TWO\nline three\n\n"},
 		},
 		{
 			name: "search with empty string is an edit error",
@@ -408,7 +408,7 @@ func TestApplyEdits(t *testing.T) {
 				}
 			},
 			filesChanged: 1,
-			wantOverlay: map[string]string{"b.txt": "LINE ONE\nline two\nLINE THREE\n\n"},
+			wantOverlay:  map[string]string{"b.txt": "LINE ONE\nline two\nLINE THREE\n\n"},
 		},
 		{
 			name: "all-or-nothing: one bad edit writes nothing",

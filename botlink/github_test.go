@@ -50,8 +50,14 @@ plain notes
 `
 
 func TestWriteExportTree(t *testing.T) {
-	root := t.TempDir()
-	tdir := filepath.Join(root, "task")
+	// writeExportTree now reads the base through taskBase(t.ID), which
+	// resolves the task dir from the global dir: testEnv pins it (and
+	// isolates the base cache). The fixture has no base.tar.gz, so
+	// taskBase takes the old-task path and parses the snapshot itself —
+	// the export carries the snapshot text.
+	root := testEnv(t)
+	id := "20260101-demo-abcd"
+	tdir := filepath.Join(root, "tasks", id)
 	if err := os.MkdirAll(tdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +69,7 @@ func TestWriteExportTree(t *testing.T) {
 	}
 
 	dst := filepath.Join(root, "export")
-	tk := task{ID: "20260101-demo-abcd", Title: "Demo Task", Token: "0123456789abcdef0123456789abcdef", BaseSHA: "abc1234"}
+	tk := task{ID: id, Title: "Demo Task", Token: "0123456789abcdef0123456789abcdef", BaseSHA: "abc1234"}
 	if err := writeExportTree(dst, tk, tdir); err != nil {
 		t.Fatalf("writeExportTree: %v", err)
 	}
@@ -122,6 +128,103 @@ func TestWriteExportTree(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dst2, "PROMPT.md")); !os.IsNotExist(err) {
 		t.Error("nothing must be written after a secret abort")
+	}
+}
+
+// TestWriteExportTreeExactBytes pins the exact-byte export: the exported
+// path SET comes from parseSnapshot (only swept files), the CONTENT of each
+// path from base.tar.gz when the base has it, else the snapshot text. The
+// base here has an extra file the snapshot never swept (must not be
+// exported) and a keep.txt whose bytes differ from the snapshot text (and
+// lack the trailing newline repomix-style content always carries) — the
+// export must carry the base bytes, byte for byte.
+func TestWriteExportTreeExactBytes(t *testing.T) {
+	root := testEnv(t)
+	id := "20260103-exact-abcd"
+	tdir := filepath.Join(root, "tasks", id)
+	if err := os.MkdirAll(tdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// the base repo: keep.txt differs from the snapshot text and has no
+	// trailing newline; extra.txt is not in the snapshot at all
+	repo := filepath.Join(root, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := gitRun(repo, "init", "-q"); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	gitRun(repo, "config", "user.email", "t@t")
+	gitRun(repo, "config", "user.name", "t")
+	if err := os.WriteFile(filepath.Join(repo, "keep.txt"), []byte("base body"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "extra.txt"), []byte("never swept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := gitRun(repo, "add", "-A"); err != nil {
+		t.Fatalf("git add: %v: %s", err, out)
+	}
+	if out, err := gitRun(repo, "commit", "-q", "-m", "base"); err != nil {
+		t.Fatalf("git commit: %v: %s", err, out)
+	}
+	sha, err := gitRun(repo, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatalf("git rev-parse: %v: %s", err, sha)
+	}
+	commit := strings.TrimSpace(sha)
+	if err := writeGitArchive(repo, commit, filepath.Join(tdir, "base.tar.gz")); err != nil {
+		t.Fatalf("writeGitArchive: %v", err)
+	}
+
+	// the snapshot: keep.txt with different (lossy repomix) text and
+	// fromsnap.txt, which the base lacks — only these two may be exported
+	snapshot := `================
+File: keep.txt
+================
+snap body
+================
+File: fromsnap.txt
+================
+snap only
+`
+	if err := os.WriteFile(filepath.Join(tdir, "snapshot.txt"), []byte(snapshot), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tdir, "prompt.md"), []byte("do it\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dst := filepath.Join(root, "export")
+	tk := task{ID: id, Title: "Exact Bytes", Token: "0123456789abcdef0123456789abcdef", BaseSHA: commit}
+	if err := writeExportTree(dst, tk, tdir); err != nil {
+		t.Fatalf("writeExportTree: %v", err)
+	}
+
+	// the base bytes win over the snapshot text, byte for byte
+	b, err := os.ReadFile(filepath.Join(dst, "keep.txt"))
+	if err != nil || string(b) != "base body" {
+		t.Errorf("keep.txt = %q (err %v), want the exact base bytes %q", string(b), err, "base body")
+	}
+	// a snapshot path missing from the base exports its snapshot content
+	if b, err = os.ReadFile(filepath.Join(dst, "fromsnap.txt")); err != nil || string(b) != "snap only\n" {
+		t.Errorf("fromsnap.txt = %q (err %v), want the snapshot content %q", string(b), err, "snap only\n")
+	}
+	// the base's extra file was never swept: never exported
+	if _, err := os.Stat(filepath.Join(dst, "extra.txt")); !os.IsNotExist(err) {
+		t.Error("extra.txt (in base, not in snapshot) must not be exported")
+	}
+	// the task's own archive never rides along
+	if _, err := os.Stat(filepath.Join(dst, "base.tar.gz")); !os.IsNotExist(err) {
+		t.Error("base.tar.gz must not be copied into the export")
+	}
+	// the swept-only README and prompt still go out
+	if _, err := os.Stat(filepath.Join(dst, "README.md")); err != nil {
+		t.Errorf("README.md missing: %v", err)
+	}
+	if b, err = os.ReadFile(filepath.Join(dst, "PROMPT.md")); err != nil || string(b) != "do it\n" {
+		t.Errorf("PROMPT.md wrong (err %v, body %q)", err, string(b))
 	}
 }
 
