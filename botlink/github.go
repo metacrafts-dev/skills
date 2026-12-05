@@ -51,9 +51,9 @@ func errText(out string, err error) string {
 // and changes line endings), so a tree built from the snapshot alone differs
 // from the real repo and PRs against it do not apply — hence the base bytes.
 // A path in the snapshot but missing from the base is exported with its
-// snapshot content; paths in the base but not in the snapshot are never
-// exported (they were never swept); base.tar.gz itself is never copied into
-// the export. Bad snapshot paths are skipped with a log line, never fatal:
+// snapshot content; paths in the archive but not in the snapshot are never
+// exported (they were never swept; taskBase filters them out of the base);
+// base.tar.gz itself is never copied into the export. Bad snapshot paths are skipped with a log line, never fatal:
 // the export must still go out. The README never carries the task token or
 // the task link — the repo is public.
 func writeExportTree(dst string, t task, tdir string) error {
@@ -71,9 +71,11 @@ func writeExportTree(dst string, t task, tdir string) error {
 		return fmt.Errorf("snapshot parsed to zero files; not publishing an empty tree")
 	}
 	// the exact content: base.tar.gz when the task has one, else the same
-	// snapshot parse (old tasks). An unreadable base is not fatal — the
-	// export still goes out on the snapshot's swept content.
-	base, baseErr := taskBase(t.ID)
+	// snapshot parse (old tasks). taskBase is already limited to the
+	// snapshot's paths, so every lookup below is a swept path. An unreadable
+	// base is not fatal — the export still goes out on the snapshot's swept
+	// content.
+	base, _, baseErr := taskBase(t.ID)
 	if baseErr != nil {
 		log.Printf("export %s: exact base unavailable, exporting snapshot content: %v", t.ID, baseErr)
 		base = nil

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -168,21 +169,26 @@ func TestTaskBaseArchiveAndFallback(t *testing.T) {
 	tdir := filepath.Join(root, "tasks", id)
 
 	// no base.tar.gz, no snapshot: error
-	if _, err := taskBase(id); err == nil {
+	if _, _, err := taskBase(id); err == nil {
 		t.Fatal("taskBase on a task with no base files: want error")
 	}
 
-	// old task: snapshot fallback
+	// old task: snapshot fallback, nothing unswept
 	mkTask(t, root, id, map[string]string{"a.txt": "hello\n\n"})
-	base, err := taskBase(id)
+	base, unswept, err := taskBase(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if base["a.txt"] != "hello\n\n" {
 		t.Fatalf("fallback base = %q", base["a.txt"])
 	}
+	if len(unswept) != 0 {
+		t.Fatalf("old task has unswept paths %v, want none", sortedKeys(unswept))
+	}
 
-	// new task: base.tar.gz wins with the exact bytes
+	// new task: base.tar.gz wins with the exact bytes — but only for paths
+	// that are also in the snapshot (sub/b.txt is not: filtered out and
+	// reported as unswept)
 	repo := filepath.Join(root, "repo")
 	os.MkdirAll(repo, 0o755)
 	if out, err := gitRun(repo, "init", "-q"); err != nil {
@@ -204,12 +210,18 @@ func TestTaskBaseArchiveAndFallback(t *testing.T) {
 	if err := writeGitArchive(repo, "HEAD", filepath.Join(tdir, "base.tar.gz")); err != nil {
 		t.Fatal(err)
 	}
-	base, err = taskBase(id)
+	base, unswept, err = taskBase(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if base["a.txt"] != "hello\n" || base["sub/b.txt"] != "one\r\ntwo" {
-		t.Fatalf("archive base = %q, want exact bytes", base)
+	if base["a.txt"] != "hello\n" {
+		t.Fatalf("archive base = %q, want exact bytes for the swept path", base["a.txt"])
+	}
+	if _, ok := base["sub/b.txt"]; ok {
+		t.Fatalf("archive-only path sub/b.txt leaked into the base: %q", base["sub/b.txt"])
+	}
+	if !unswept["sub/b.txt"] || !unswept["sub"] || len(unswept) != 2 {
+		t.Fatalf("unswept = %v, want [sub sub/b.txt] (the dir entry collides too)", sortedKeys(unswept))
 	}
 
 	// a new mtime re-parses
@@ -220,12 +232,33 @@ func TestTaskBaseArchiveAndFallback(t *testing.T) {
 	gitRun(repo, "commit", "-q", "-m", "second")
 	writeGitArchive(repo, "HEAD", arc)
 	os.Chtimes(arc, st.ModTime().Add(2*time.Second), st.ModTime().Add(2*time.Second))
-	base, err = taskBase(id)
+	base, _, err = taskBase(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if base["a.txt"] != "rewritten\n" {
 		t.Fatalf("archive not re-parsed: %q", base["a.txt"])
+	}
+
+	// a snapshot rewrite with a new mtime also re-parses (the filter keys on
+	// both mtimes): a.txt leaves the snapshot, so it leaves the base; c.txt
+	// is in the snapshot but not in the archive, so it has no exact bytes
+	// and no base entry either
+	mkTask(t, root, id, map[string]string{"c.txt": "other\n\n"})
+	snap := filepath.Join(tdir, "snapshot.txt")
+	sst, _ := os.Stat(snap)
+	os.Chtimes(snap, sst.ModTime().Add(2*time.Second), sst.ModTime().Add(2*time.Second))
+	base, unswept, err = taskBase(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(base) != 0 {
+		t.Fatalf("base = %v, want empty (no snapshot path is in the archive)", base)
+	}
+	for _, p := range []string{"a.txt", "sub", "sub/b.txt"} {
+		if !unswept[p] {
+			t.Fatalf("unswept = %v, want %q in it", sortedKeys(unswept), p)
+		}
 	}
 }
 
@@ -234,7 +267,7 @@ func TestTaskBaseCacheCap(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		id := fmt.Sprintf("20260105-cap-%02d", i)
 		mkTask(t, root, id, map[string]string{"a.txt": "hello\n\n"})
-		if _, err := taskBase(id); err != nil {
+		if _, _, err := taskBase(id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,13 +305,30 @@ func TestParseBaseArchiveSkipsNonFiles(t *testing.T) {
 	tw.Close()
 	zw.Close()
 	f.Close()
+	// the archive needs a snapshot to filter by: only a.txt was swept
+	if err := os.WriteFile(filepath.Join(tdir, "snapshot.txt"),
+		[]byte("================\nFile: a.txt\n================\nhello\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	files, err := taskBase(id)
+	files, unswept, err := taskBase(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(files) != 1 || files["a.txt"] != "hello\n" {
 		t.Fatalf("base = %v, want only a.txt with exact content", files)
+	}
+	// the archive's path list covers every entry type (a write to the dir or
+	// the symlink path would collide with the real repo) but never .git
+	for _, p := range []string{"dir", "link"} {
+		if !unswept[p] {
+			t.Errorf("unswept missing %q: %v", p, sortedKeys(unswept))
+		}
+	}
+	for _, p := range []string{".git/config", "x/.GIT/hooks/pre-commit", "a.txt"} {
+		if unswept[p] {
+			t.Errorf("unswept unexpectedly has %q: %v", p, sortedKeys(unswept))
+		}
 	}
 }
 
@@ -293,7 +343,7 @@ func TestApplyEditsEOLStyle(t *testing.T) {
 	mkTask(t, root, id, base)
 
 	// whole-file write keeps the base style; new files untouched
-	n, errs := applyEdits(id, "m", base, []editReq{
+	n, errs := applyEdits(id, "m", base, nil, []editReq{
 		{Path: "a.txt", Content: strp("ONE\n")},
 		{Path: "b.txt", Content: strp("TWO")},
 		{Path: "c.txt", Content: strp("THREE\n")},
@@ -316,7 +366,7 @@ func TestApplyEditsEOLStyle(t *testing.T) {
 	}
 
 	// a write that matches the base exactly (after EOL adaptation) is a no-op
-	n, errs = applyEdits(id, "m2", base, []editReq{{Path: "a.txt", Content: strp("one\ntwo")}})
+	n, errs = applyEdits(id, "m2", base, nil, []editReq{{Path: "a.txt", Content: strp("one\ntwo")}})
 	if len(errs) > 0 || n != 0 {
 		t.Fatalf("EOL-matched write: n=%d errs=%v", n, errs)
 	}
@@ -413,7 +463,7 @@ func TestApplyEdits(t *testing.T) {
 		{
 			name: "all-or-nothing: one bad edit writes nothing",
 			setup: func(t *testing.T, root, id, who string) {
-				n, _ := applyEdits(id, who, testBase, []editReq{{Path: "a.txt", Content: strp("round one\n")}})
+				n, _ := applyEdits(id, who, testBase, nil, []editReq{{Path: "a.txt", Content: strp("round one\n")}})
 				if n != 1 {
 					t.Fatalf("setup: filesChanged = %d", n)
 				}
@@ -439,7 +489,7 @@ func TestApplyEdits(t *testing.T) {
 		{
 			name: "delete a draft file",
 			setup: func(t *testing.T, root, id, who string) {
-				applyEdits(id, who, testBase, []editReq{{Path: "new.txt", Content: strp("round\n")}})
+				applyEdits(id, who, testBase, nil, []editReq{{Path: "new.txt", Content: strp("round\n")}})
 			},
 			edits: func() []editReq {
 				return []editReq{{Path: "new.txt", Delete: boolp(true)}}
@@ -459,7 +509,7 @@ func TestApplyEdits(t *testing.T) {
 		{
 			name: "whole-file write to a deleted path un-deletes it",
 			setup: func(t *testing.T, root, id, who string) {
-				applyEdits(id, who, testBase, []editReq{{Path: "a.txt", Delete: boolp(true)}})
+				applyEdits(id, who, testBase, nil, []editReq{{Path: "a.txt", Delete: boolp(true)}})
 			},
 			edits: func() []editReq {
 				return []editReq{{Path: "a.txt", Content: strp("back\n")}}
@@ -471,7 +521,7 @@ func TestApplyEdits(t *testing.T) {
 		{
 			name: "write equal to base after a change reconciles the overlay away",
 			setup: func(t *testing.T, root, id, who string) {
-				applyEdits(id, who, testBase, []editReq{{Path: "a.txt", Content: strp("changed\n")}})
+				applyEdits(id, who, testBase, nil, []editReq{{Path: "a.txt", Content: strp("changed\n")}})
 			},
 			edits: func() []editReq {
 				return []editReq{{Path: "a.txt", Content: strp("hello\n\n")}}
@@ -514,7 +564,7 @@ func TestApplyEdits(t *testing.T) {
 		{
 			name: "write under an existing overlay file is rejected",
 			setup: func(t *testing.T, root, id, who string) {
-				applyEdits(id, who, testBase, []editReq{{Path: "a.txt", Content: strp("file\n")}})
+				applyEdits(id, who, testBase, nil, []editReq{{Path: "a.txt", Content: strp("file\n")}})
 			},
 			edits: func() []editReq {
 				return []editReq{{Path: "a.txt/sub.txt", Content: strp("x")}}
@@ -532,7 +582,7 @@ func TestApplyEdits(t *testing.T) {
 			if c.setup != nil {
 				c.setup(t, root, id, who)
 			}
-			n, errs := applyEdits(id, who, testBase, c.edits())
+			n, errs := applyEdits(id, who, testBase, nil, c.edits())
 			if len(errs) != len(c.wantErrs) {
 				t.Fatalf("got %d errors %v, want %d %v", len(errs), errs, len(c.wantErrs), c.wantErrs)
 			}
@@ -585,7 +635,7 @@ func TestDraftDiff(t *testing.T) {
 	}
 
 	// modification
-	if _, errs := applyEdits(id, who, testBase, []editReq{
+	if _, errs := applyEdits(id, who, testBase, nil, []editReq{
 		{Path: "b.txt", Search: strp("line two"), Replace: strp("LINE TWO")},
 	}); len(errs) > 0 {
 		t.Fatal(errs)
@@ -610,12 +660,12 @@ func TestDraftDiff(t *testing.T) {
 		os.MkdirAll(filepath.Dir(dst), 0o755)
 		os.WriteFile(dst, []byte(c), 0o644)
 	}
-	if err := checkPatch(testBase, []byte(diff)); err != nil {
+	if err := checkPatch(testBase, nil, []byte(diff)); err != nil {
 		t.Errorf("generated diff does not apply: %v", err)
 	}
 
 	// new file and deleted file
-	if _, errs := applyEdits(id, who, testBase, []editReq{
+	if _, errs := applyEdits(id, who, testBase, nil, []editReq{
 		{Path: "added.txt", Content: strp("added\n")},
 		{Path: "a.txt", Delete: boolp(true)},
 	}); len(errs) > 0 {
@@ -636,7 +686,7 @@ func TestDraftDiff(t *testing.T) {
 	if strings.Contains(diff, "b/b.txt") && strings.Contains(diff, "rename from") {
 		t.Errorf("diff unexpectedly contains a rename:\n%s", diff)
 	}
-	if err := checkPatch(testBase, []byte(diff)); err != nil {
+	if err := checkPatch(testBase, nil, []byte(diff)); err != nil {
 		t.Errorf("generated diff does not apply: %v", err)
 	}
 }
@@ -647,7 +697,7 @@ func TestDraftDiffShadowedBaseFile(t *testing.T) {
 	id := "20260105-test-task"
 	base := map[string]string{"a/b.txt": "under\n\n"}
 	mkTask(t, root, id, base)
-	if _, errs := applyEdits(id, "model", base, []editReq{
+	if _, errs := applyEdits(id, "model", base, nil, []editReq{
 		{Path: "a/b.txt", Delete: boolp(true)},
 		{Path: "a", Content: strp("file\n")},
 	}); len(errs) > 0 {
@@ -660,7 +710,7 @@ func TestDraftDiffShadowedBaseFile(t *testing.T) {
 	if !strings.Contains(diff, "diff --git a/a b/a") || !strings.Contains(diff, "deleted file mode") {
 		t.Errorf("diff missing file/dir replacement:\n%s", diff)
 	}
-	if err := checkPatch(base, []byte(diff)); err != nil {
+	if err := checkPatch(base, nil, []byte(diff)); err != nil {
 		t.Errorf("generated diff does not apply: %v", err)
 	}
 }
@@ -671,7 +721,7 @@ func TestDraftDiffOverlayFileOverBaseFile(t *testing.T) {
 	id := "20260105-test-task"
 	base := map[string]string{"a": "was a file\n\n"}
 	mkTask(t, root, id, base)
-	if _, errs := applyEdits(id, "model", base, []editReq{
+	if _, errs := applyEdits(id, "model", base, nil, []editReq{
 		{Path: "a", Delete: boolp(true)},
 		{Path: "a/b.txt", Content: strp("now a dir\n")},
 	}); len(errs) > 0 {
@@ -684,7 +734,7 @@ func TestDraftDiffOverlayFileOverBaseFile(t *testing.T) {
 	if !strings.Contains(diff, "diff --git a/a b/a") || !strings.Contains(diff, "new file mode 100644") {
 		t.Errorf("diff missing file/dir replacement:\n%s", diff)
 	}
-	if err := checkPatch(base, []byte(diff)); err != nil {
+	if err := checkPatch(base, nil, []byte(diff)); err != nil {
 		t.Errorf("generated diff does not apply: %v", err)
 	}
 }
@@ -695,15 +745,15 @@ func TestCheckPatch(t *testing.T) {
 		"b.txt": "line one\nline two\nline three\n\n",
 	}
 	valid := "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-hello\n+changed\n \n"
-	if err := checkPatch(base, []byte(valid)); err != nil {
+	if err := checkPatch(base, nil, []byte(valid)); err != nil {
 		t.Errorf("valid patch rejected: %v", err)
 	}
 	addNew := "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+hi\n"
-	if err := checkPatch(base, []byte(addNew)); err != nil {
+	if err := checkPatch(base, nil, []byte(addNew)); err != nil {
 		t.Errorf("new-file patch rejected: %v", err)
 	}
 	ren := "diff --git a/a.txt b/renamed.txt\nsimilarity index 100%\nrename from a.txt\nrename to renamed.txt\n"
-	if err := checkPatch(base, []byte(ren)); err != nil {
+	if err := checkPatch(base, nil, []byte(ren)); err != nil {
 		t.Errorf("rename patch rejected: %v", err)
 	}
 
@@ -721,7 +771,7 @@ func TestCheckPatch(t *testing.T) {
 	}
 	for _, c := range bad {
 		t.Run(c.name, func(t *testing.T) {
-			err := checkPatch(base, []byte(c.patch))
+			err := checkPatch(base, nil, []byte(c.patch))
 			if err == nil {
 				t.Fatalf("patch accepted, want rejection")
 			}
@@ -776,14 +826,14 @@ func TestTaskBaseCache(t *testing.T) {
 	id := "20260105-test-task"
 	mkTask(t, root, id, map[string]string{"a.txt": "hello\n\n"})
 
-	b1, err := taskBase(id)
+	b1, _, err := taskBase(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if b1["a.txt"] != "hello\n\n" {
 		t.Fatalf("taskBase = %q", b1["a.txt"])
 	}
-	b2, _ := taskBase(id)
+	b2, _, _ := taskBase(id)
 	if len(b1) != 1 || b2["a.txt"] != "hello\n\n" {
 		t.Fatal("cache lookup changed the result")
 	}
@@ -793,7 +843,7 @@ func TestTaskBaseCache(t *testing.T) {
 	st, _ := os.Stat(snap)
 	mkTask(t, root, id, map[string]string{"a.txt": "rewritten\n\n"})
 	os.Chtimes(snap, st.ModTime(), st.ModTime())
-	b3, _ := taskBase(id)
+	b3, _, _ := taskBase(id)
 	if b3["a.txt"] != "hello\n\n" {
 		t.Error("same-mtime rewrite should hit the cache")
 	}
@@ -801,7 +851,7 @@ func TestTaskBaseCache(t *testing.T) {
 	// new mtime: re-parse
 	mkTask(t, root, id, map[string]string{"a.txt": "rewritten\n\n"})
 	os.Chtimes(snap, st.ModTime().Add(2*time.Second), st.ModTime().Add(2*time.Second))
-	b4, err := taskBase(id)
+	b4, _, err := taskBase(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -892,12 +942,30 @@ func TestDraftRoundTripExactBase(t *testing.T) {
 	if err := writeGitArchive(repo, "HEAD", filepath.Join(tdir, "base.tar.gz")); err != nil {
 		t.Fatal(err)
 	}
-	base, err := taskBase(id)
+	// and the swept snapshot fixture, built by hand like mkTask does: every
+	// repo file went through the sweep, so the base keeps them all. Blocks
+	// need a newline separator: real repomix content always ends with one,
+	// and without it a no-trailing-newline file glues itself to the next
+	// block's delimiter and the parser drops that block.
+	var sb strings.Builder
+	for p, c := range files {
+		sb.WriteString("================\nFile: " + p + "\n================\n" + c)
+		if !strings.HasSuffix(c, "\n") {
+			sb.WriteByte('\n')
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tdir, "snapshot.txt"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base, unswept, err := taskBase(id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(base) != len(files) {
 		t.Fatalf("base has %d files, want %d", len(base), len(files))
+	}
+	if len(unswept) != 0 {
+		t.Fatalf("fully-swept repo has unswept paths %v", sortedKeys(unswept))
 	}
 	for p, want := range files {
 		if base[p] != want {
@@ -935,7 +1003,7 @@ func TestDraftRoundTripExactBase(t *testing.T) {
 	}
 	runCase := func(who, kind string, edits []editReq) {
 		t.Helper()
-		if _, errs := applyEdits(id, who, base, edits); len(errs) > 0 {
+		if _, errs := applyEdits(id, who, base, unswept, edits); len(errs) > 0 {
 			t.Fatalf("%s / %s: edits failed: %v", who, kind, errs)
 		}
 		diff, err := draftDiff(id, who, base)
@@ -958,7 +1026,7 @@ func TestDraftRoundTripExactBase(t *testing.T) {
 		e := sr[p]
 		runCase("sr-"+p, "search/replace", []editReq{{Path: p, Search: strp(e[0]), Replace: strp(e[1])}})
 	}
-	if _, errs := applyEdits(id, "sr-empty", base, []editReq{{Path: "empty.txt", Search: strp("x"), Replace: strp("y")}}); len(errs) != 1 || errs[0].Error != "not found" {
+	if _, errs := applyEdits(id, "sr-empty", base, unswept, []editReq{{Path: "empty.txt", Search: strp("x"), Replace: strp("y")}}); len(errs) != 1 || errs[0].Error != "not found" {
 		t.Errorf("search on empty.txt: errs = %v, want one 'not found'", errs)
 	}
 
@@ -1105,7 +1173,7 @@ func TestDraftGetAndSubmitHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkPatch(testBase, b); err != nil {
+	if err := checkPatch(testBase, nil, b); err != nil {
 		t.Errorf("stored draft diff does not apply: %v", err)
 	}
 
@@ -1117,5 +1185,198 @@ func TestDraftGetAndSubmitHandlers(t *testing.T) {
 	rec = serveDraft(t, "POST", base+"/draft/submit?name=BAD!", "")
 	if rec.Code != 400 {
 		t.Errorf("submit with bad name: code %d, want 400", rec.Code)
+	}
+}
+
+// ---- unswept base paths: the blocker fix ----
+
+// secretContent is the committed-but-never-swept file's content. The draft
+// diff must never contain it: a delete or search/replace on the unswept path
+// would otherwise echo it back, and the search error text would be a guessing
+// oracle.
+const secretContent = "HUNTER2-TOPSECRET-DO-NOT-LEAK\n"
+
+// mkSweptTask builds the blocker fixture: a real repo with a committed
+// secret.key, base.tar.gz from git archive exactly as cmdCreate writes it,
+// and a hand-built snapshot fixture WITHOUT secret.key (repomix left it out
+// of the snapshot, so the secret sweep never saw it). Returns the task's
+// base and unswept set.
+func mkSweptTask(t *testing.T, root, id string) (map[string]string, map[string]bool) {
+	t.Helper()
+	tdir := filepath.Join(root, "tasks", id)
+	if err := os.MkdirAll(tdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"README.md":  "read me\n",
+		"src/app.go": "package main\n",
+		secretKey:    secretContent,
+	}
+	repo := filepath.Join(root, "repo")
+	os.MkdirAll(repo, 0o755)
+	for _, c := range [][]string{
+		{"init", "-q"}, {"config", "user.email", "t@t"}, {"config", "user.name", "t"},
+	} {
+		if out, err := gitRun(repo, c...); err != nil {
+			t.Fatalf("git %v: %v: %s", c, err, out)
+		}
+	}
+	for p, c := range files {
+		dst := filepath.Join(repo, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := gitRun(repo, "add", "-A"); err != nil {
+		t.Fatalf("git add: %v: %s", err, out)
+	}
+	if out, err := gitRun(repo, "commit", "-q", "-m", "base"); err != nil {
+		t.Fatalf("git commit: %v: %s", err, out)
+	}
+	if err := writeGitArchive(repo, "HEAD", filepath.Join(tdir, "base.tar.gz")); err != nil {
+		t.Fatal(err)
+	}
+	// the snapshot fixture: built by hand, WITHOUT secret.key
+	var sb strings.Builder
+	for _, p := range []string{"README.md", "src/app.go"} {
+		sb.WriteString("================\nFile: " + p + "\n================\n" + files[p])
+	}
+	if err := os.WriteFile(filepath.Join(tdir, "snapshot.txt"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	base, unswept, err := taskBase(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base, unswept
+}
+
+const secretKey = "secret.key"
+
+// TestUnsweptPathsRefused is the regression test for the blocker: base.tar.gz
+// holds the whole tree, including files repomix leaves out that the secret
+// sweep never saw. Edits (any kind) to such a path must be refused with 422
+// "path not in snapshot" — a delete or search/replace would leak the unswept
+// content through the draft diff, a whole-file write would forge a new-file
+// diff that collides with the real repo — checkPatch must reject raw patches
+// touching it, and a genuinely new path must still work.
+func TestUnsweptPathsRefused(t *testing.T) {
+	root := testEnv(t)
+	id := "20260105-swept-task"
+	base, unswept := mkSweptTask(t, root, id)
+
+	// the base keeps only the swept paths, with the archive's exact bytes
+	if len(base) != 2 || base["README.md"] != "read me\n" || base["src/app.go"] != "package main\n" {
+		t.Fatalf("base = %q, want exactly the two swept paths with exact bytes", base)
+	}
+	if _, ok := base[secretKey]; ok {
+		t.Fatalf("unswept %s leaked into the base", secretKey)
+	}
+	if !unswept[secretKey] || unswept["README.md"] || unswept["src/app.go"] {
+		t.Fatalf("unswept = %v, want %s (and at most repo dir entries like src), never swept paths", sortedKeys(unswept), secretKey)
+	}
+
+	// unit level: every edit kind is refused, nothing is written
+	kinds := []struct {
+		name string
+		edit editReq
+	}{
+		{"delete", editReq{Path: secretKey, Delete: boolp(true)}},
+		{"whole-file write", editReq{Path: secretKey, Content: strp("overwrite\n")}},
+		{"search/replace", editReq{Path: secretKey, Search: strp("HUNTER2"), Replace: strp("x")}},
+	}
+	for _, k := range kinds {
+		n, errs := applyEdits(id, "model", base, unswept, []editReq{k.edit})
+		if len(errs) != 1 || errs[0].Error != "path not in snapshot" || errs[0].Path != secretKey {
+			t.Fatalf("%s: errs = %v, want one 'path not in snapshot' for %s", k.name, errs, secretKey)
+		}
+		if n != 0 {
+			t.Errorf("%s: filesChanged = %d, want 0", k.name, n)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "tasks", id, "drafts")); !os.IsNotExist(err) {
+		t.Error("refused edits created a draft directory")
+	}
+
+	// handler level: all three kinds get 422 with the errors list
+	raw := `{"id":"` + id + `","token":"` + htok + `"}`
+	if err := os.WriteFile(filepath.Join(root, "tasks", id, "task.json"), []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hbase := "/t/" + id + "/" + htok
+	for _, k := range kinds {
+		body, err := json.Marshal(struct {
+			Edits []editReq `json:"edits"`
+		}{[]editReq{k.edit}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := serveDraft(t, "POST", hbase+"/edits?name=model", string(body))
+		if rec.Code != 422 {
+			t.Fatalf("%s: code %d, want 422: %s", k.name, rec.Code, rec.Body.String())
+		}
+		for _, want := range []string{`"ok": false`, `"path": "` + secretKey + `"`, "path not in snapshot"} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%s: 422 body missing %q: %s", k.name, want, rec.Body.String())
+			}
+		}
+	}
+
+	// draftDiff never contains the secret's path or content — before and
+	// after a legit edit elsewhere
+	diff, err := draftDiff(id, "model", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff != "" {
+		t.Fatalf("draft of refused edits is not empty:\n%s", diff)
+	}
+	if _, errs := applyEdits(id, "model", base, unswept, []editReq{
+		{Path: "README.md", Search: strp("read me"), Replace: strp("READ ME")},
+	}); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	diff, err = draftDiff(id, "model", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(diff, "+READ ME") {
+		t.Fatalf("legit edit missing from the draft diff:\n%s", diff)
+	}
+	for _, leak := range []string{secretKey, "HUNTER2", "TOPSECRET", "DO-NOT-LEAK"} {
+		if strings.Contains(diff, leak) {
+			t.Fatalf("draft diff leaks %q:\n%s", leak, diff)
+		}
+	}
+
+	// checkPatch rejects patches touching the unswept path: a modification
+	// (git's context check would be a guessing oracle) and a new-file patch
+	// (a diff that collides with the real repo)
+	modPatch := "diff --git a/secret.key b/secret.key\n--- a/secret.key\n+++ b/secret.key\n@@ -1 +1 @@\n-HUNTER2-TOPSECRET-DO-NOT-LEAK\n+x\n"
+	if err := checkPatch(base, unswept, []byte(modPatch)); err == nil || !strings.Contains(err.Error(), "path not in snapshot") {
+		t.Fatalf("modification patch on %s: err = %v, want 'path not in snapshot'", secretKey, err)
+	}
+	newPatch := "diff --git a/secret.key b/secret.key\nnew file mode 100644\n--- /dev/null\n+++ b/secret.key\n@@ -0,0 +1 @@\n+guess\n"
+	if err := checkPatch(base, unswept, []byte(newPatch)); err == nil || !strings.Contains(err.Error(), "path not in snapshot") {
+		t.Fatalf("new-file patch on %s: err = %v, want 'path not in snapshot'", secretKey, err)
+	}
+	// a patch on a swept path still validates
+	okPatch := "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-read me\n+swept\n"
+	if err := checkPatch(base, unswept, []byte(okPatch)); err != nil {
+		t.Fatalf("patch on a swept path rejected: %v", err)
+	}
+
+	// a genuinely new path (in neither the snapshot nor the archive) still
+	// works — unit level and through the handler
+	n, errs := applyEdits(id, "model2", base, unswept, []editReq{{Path: "brand-new.txt", Content: strp("brand new\n")}})
+	if len(errs) > 0 || n != 1 {
+		t.Fatalf("new path: n=%d errs=%v, want 1 change, no errors", n, errs)
+	}
+	rec := serveDraft(t, "POST", hbase+"/edits?name=model3", `{"edits":[{"path":"brand-new2.txt","content":"also new\n"}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("new path via handler: code %d, want 200: %s", rec.Code, rec.Body.String())
 	}
 }

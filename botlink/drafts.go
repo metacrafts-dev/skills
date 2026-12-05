@@ -1,6 +1,8 @@
-// drafts.go — per-(task, model) draft overlay on top of the parsed snapshot:
-// the edits API (whole-file writes, search/replace, deletes), git diff
-// generation for a draft, and apply-check validation of raw posted diffs.
+// drafts.go — per-(task, model) draft overlay on top of the task's swept
+// base (base.tar.gz limited to the snapshot's paths; see taskBase): the
+// edits API (whole-file writes, search/replace, deletes — refused for repo
+// paths the secret sweep never saw), git diff generation for a draft, and
+// apply-check validation of raw posted diffs.
 // Routes and JSON shapes are fixed by botlink/LIFECYCLE.md.
 //
 // Draft layout (see the contract):
@@ -38,17 +40,21 @@ const (
 // ---- base content ----
 
 // baseCache keeps one parsed base per task id, keyed by the source file's
-// mtime (base.tar.gz for new tasks, snapshot.txt for old ones) and capped at
-// 32 entries. The cached maps are shared and must be treated as read-only.
+// mtime (base.tar.gz for new tasks, snapshot.txt for old ones — plus the
+// snapshot's mtime for archive tasks, since the snapshot filters them) and
+// capped at 32 entries. The cached maps are shared and must be treated as
+// read-only.
 var baseCache = struct {
 	sync.Mutex
 	m map[string]baseCached
 }{m: map[string]baseCached{}}
 
 type baseCached struct {
-	src   string
-	mtime time.Time
-	files map[string]string
+	src       string
+	mtime     time.Time
+	snapMtime time.Time
+	files     map[string]string
+	unswept   map[string]bool
 }
 
 // hasGitSegment reports whether any /-separated segment of p is ".git"
@@ -64,21 +70,25 @@ func hasGitSegment(p string) bool {
 	return false
 }
 
-// parseBaseArchive reads a gzipped git archive into map[path]content: the
-// exact bytes of every file. Regular files only (directories, symlinks and
-// pax headers are skipped); any path with a .git segment is skipped.
-func parseBaseArchive(p string) (map[string]string, error) {
+// parseBaseArchive reads a gzipped git archive into the exact bytes of every
+// regular file (files) and the set of every entry path it holds (paths):
+// files is the content map, paths also covers directories, symlinks and other
+// entry types, because an edit to any repo path that exists in the archive
+// must be refused, not just regular files. Regular files only for content;
+// pax headers and any path with a .git segment are skipped in both.
+func parseBaseArchive(p string) (files map[string]string, paths map[string]bool, err error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	zr, err := gzip.NewReader(f)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer zr.Close()
-	files := map[string]string{}
+	files = map[string]string{}
+	paths = map[string]bool{}
 	tr := tar.NewReader(zr)
 	for {
 		hdr, err := tr.Next()
@@ -86,18 +96,26 @@ func parseBaseArchive(p string) (map[string]string, error) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if hdr.Typeflag != tar.TypeReg || hasGitSegment(hdr.Name) {
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue // tar metadata, not a repo path
+		}
+		name := strings.TrimSuffix(hdr.Name, "/")
+		if name == "" || hasGitSegment(name) {
+			continue
+		}
+		paths[name] = true
+		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		b, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		files[hdr.Name] = string(b)
+		files[name] = string(b)
 	}
-	return files, nil
+	return files, paths, nil
 }
 
 // writeGitArchive writes a gzipped tar archive of the commit in repo to dst:
@@ -131,30 +149,75 @@ func writeGitArchive(repo, commit, dst string) error {
 	return nil
 }
 
-// taskBase returns the task's base files: the exact bytes from base.tar.gz
-// (a git archive of the pinned commit, written at create time, never served
-// over HTTP). Old tasks without an archive fall back to parsing the repomix
-// snapshot. The result is cached per task id, keyed by the source file's
-// mtime, capped at 32 entries.
-func taskBase(id string) (map[string]string, error) {
+// taskBase returns the task's base files and the set of unswept repo paths.
+// The archive holds the WHOLE tree of the pinned commit, including files
+// repomix leaves out (.gitignore'd, default-ignored, binaries) that the
+// secret sweep never saw — so files is the exact bytes from base.tar.gz
+// limited to the paths that are also keys of parseSnapshot(snapshot.txt)
+// (the swept set), and unswept is the archive's full path list (every entry
+// type: a write to a repo directory path collides with the real repo too)
+// minus those keys: edits to those repo paths are refused with
+// "path not in snapshot" (a delete or search/replace would leak their
+// unswept content through the draft diff; a write would forge a new-file
+// diff that collides with the real repo). Old tasks without an archive fall
+// back to parsing the repomix snapshot (all of it swept; unswept is nil).
+// Both results are cached per task id, keyed by the archive's and the
+// snapshot's mtime, capped at 32 entries.
+func taskBase(id string) (files map[string]string, unswept map[string]bool, err error) {
 	tdir := filepath.Join(dir, "tasks", id)
-	src := filepath.Join(tdir, "base.tar.gz")
-	if _, err := os.Stat(src); err != nil {
-		src = filepath.Join(tdir, "snapshot.txt")
-	}
-	st, err := os.Stat(src)
+	arc := filepath.Join(tdir, "base.tar.gz")
+	snap := filepath.Join(tdir, "snapshot.txt")
+	src := arc
+	haveArc := true
+	st, err := os.Stat(arc)
 	if err != nil {
-		return nil, err
+		src = snap
+		haveArc = false
+		st, err = os.Stat(snap)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	// An archive task is filtered by its snapshot, so the snapshot must
+	// exist and its mtime is part of the cache key.
+	var snapMod time.Time
+	if haveArc {
+		sst, serr := os.Stat(snap)
+		if serr != nil {
+			return nil, nil, fmt.Errorf("snapshot unavailable for %s: %w", id, serr)
+		}
+		snapMod = sst.ModTime()
 	}
 	baseCache.Lock()
 	e, ok := baseCache.m[id]
 	baseCache.Unlock()
-	if ok && e.src == src && e.mtime.Equal(st.ModTime()) {
-		return e.files, nil
+	if ok && e.src == src && e.mtime.Equal(st.ModTime()) && e.snapMtime.Equal(snapMod) {
+		return e.files, e.unswept, nil
 	}
-	var files map[string]string
-	if strings.HasSuffix(src, ".tar.gz") {
-		files, err = parseBaseArchive(src)
+	if haveArc {
+		var all map[string]string // every regular file in the archive
+		var paths map[string]bool // every entry path in the archive
+		all, paths, err = parseBaseArchive(src)
+		if err == nil {
+			var b []byte
+			if b, err = os.ReadFile(snap); err == nil {
+				var swept map[string]string // the swept path set -> content
+				if swept, err = parseSnapshot(b); err == nil {
+					files = make(map[string]string, len(swept))
+					for p, c := range all {
+						if _, ok := swept[p]; ok {
+							files[p] = c
+						}
+					}
+					unswept = make(map[string]bool, len(paths))
+					for p := range paths {
+						if _, ok := swept[p]; !ok {
+							unswept[p] = true
+						}
+					}
+				}
+			}
+		}
 	} else {
 		var b []byte
 		if b, err = os.ReadFile(src); err == nil {
@@ -162,7 +225,7 @@ func taskBase(id string) (map[string]string, error) {
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parse base for %s: %w", id, err)
+		return nil, nil, fmt.Errorf("parse base for %s: %w", id, err)
 	}
 	baseCache.Lock()
 	if len(baseCache.m) >= 32 {
@@ -171,9 +234,9 @@ func taskBase(id string) (map[string]string, error) {
 			break
 		}
 	}
-	baseCache.m[id] = baseCached{src: src, mtime: st.ModTime(), files: files}
+	baseCache.m[id] = baseCached{src: src, mtime: st.ModTime(), snapMtime: snapMod, files: files, unswept: unswept}
 	baseCache.Unlock()
-	return files, nil
+	return files, unswept, nil
 }
 
 // ---- overlay state ----
@@ -318,10 +381,13 @@ func matchEOL(base, nc string) string {
 // applyEdits applies a batch of edits to the (id, who) draft overlay.
 // All-or-nothing: every edit is computed in memory against the current draft
 // (falling back to base) first, and nothing is written unless the whole
-// batch is valid. base is the task's parsed snapshot and is never modified.
-// filesChanged counts the distinct paths whose effective content or
-// existence this request changed.
-func applyEdits(id, who string, base map[string]string, edits []editReq) (filesChanged int, errs []editErr) {
+// batch is valid. base is the task's swept base (taskBase's files) and is
+// never modified; unswept is taskBase's set of repo paths that are in the
+// full archive but not in the snapshot — any edit to one of those is
+// refused ("path not in snapshot"), so unswept bytes are never read,
+// echoed back or diffed. filesChanged counts the distinct paths whose
+// effective content or existence this request changed.
+func applyEdits(id, who string, base map[string]string, unswept map[string]bool, edits []editReq) (filesChanged int, errs []editErr) {
 	if len(edits) == 0 {
 		return 0, nil
 	}
@@ -377,6 +443,12 @@ func applyEdits(id, who string, base map[string]string, edits []editReq) (filesC
 		p, ok := validPath(e.Path)
 		if !ok {
 			fail(i, e.Path, "bad path")
+			continue
+		}
+		// Unswept repo path (in the full archive, not in the snapshot):
+		// refuse before any kind of edit can read, echo or diff its bytes.
+		if unswept[p] {
+			fail(i, p, "path not in snapshot")
 			continue
 		}
 		isDel := e.Delete != nil && *e.Delete
@@ -759,12 +831,22 @@ func patchPaths(patch []byte) ([]string, error) {
 }
 
 // checkPatch validates a raw unified diff by writing only the base files it
-// touches into a temp git repo and running `git apply --check` there. On
-// failure the returned error carries git's stderr; nothing is stored.
-func checkPatch(base map[string]string, patch []byte) error {
+// touches into a temp git repo and running `git apply --check` there. base
+// is the task's swept base (taskBase's files), unswept its unswept path set:
+// a patch touching an unswept repo path is rejected up front ("path not in
+// snapshot") — the git apply --check context matching would otherwise be a
+// guessing oracle for unswept content, and a new-file patch for an unswept
+// path would collide with the real repo. On failure the returned error
+// carries git's stderr; nothing is stored.
+func checkPatch(base map[string]string, unswept map[string]bool, patch []byte) error {
 	paths, err := patchPaths(patch)
 	if err != nil {
 		return err
+	}
+	for _, p := range paths {
+		if unswept[p] {
+			return fmt.Errorf("%s: path not in snapshot", p)
+		}
 	}
 	root, err := os.MkdirTemp("", "botlink-check-*")
 	if err != nil {
@@ -869,12 +951,12 @@ func editsPost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	base, err := taskBase(t.ID)
+	base, unswept, err := taskBase(t.ID)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", 500)
 		return
 	}
-	n, errs := applyEdits(t.ID, who, base, req.Edits)
+	n, errs := applyEdits(t.ID, who, base, unswept, req.Edits)
 	if len(errs) > 0 {
 		writeJSON(w, 422, struct {
 			OK     bool      `json:"ok"`
@@ -903,7 +985,7 @@ func draftGet(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := lockDraft(t.ID, who)
 	defer unlock()
-	base, err := taskBase(t.ID)
+	base, _, err := taskBase(t.ID)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", 500)
 		return
@@ -932,7 +1014,7 @@ func draftSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := lockDraft(t.ID, who)
 	defer unlock()
-	base, err := taskBase(t.ID)
+	base, _, err := taskBase(t.ID)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", 500)
 		return

@@ -50,13 +50,24 @@ Every write to these files is followed by `syncUp(id, <sub>)` like the existing 
 
 `wait` is capped at 64 concurrent waiters (503 when full); run it on the box that serves the public link.
 
-**Base content** of a path = its exact bytes from `base.tar.gz`: a gzipped `git archive` of `base_sha`,
-created at create time from the clean clone and never served over HTTP. `taskBase` in `botlink/drafts.go`
-reads it (regular files only, `.git` paths skipped) and caches it per task id by the archive's mtime.
-Old tasks without `base.tar.gz` fall back to parsing `snapshot.txt` (repomix plain: blocks of
+**Base content** of a path = its exact bytes from `base.tar.gz`, limited to the paths in the swept
+snapshot: a gzipped `git archive` of `base_sha`, created at create time from the clean clone and never
+served over HTTP. The archive holds the whole tree — including files repomix leaves out
+(`.gitignore`'d, default-ignored, binaries) that the secret sweep never saw — so `taskBase` in
+`botlink/drafts.go` reads it (regular files only for content, `.git` paths skipped, every entry path
+kept for the refusal check) and keeps only the entries whose path is also a key of
+`parseSnapshot(snapshot.txt)`. **Edits to unswept repo paths are refused**: an edit (any kind) to a
+path that is in the full archive but not in the snapshot gets 422 `path not in snapshot` (a delete or
+search/replace would echo unswept content through the draft diff; a write would forge a new-file diff
+that collides with the real repo), and `checkPatch` rejects a raw patch touching one the same way.
+A path in neither the snapshot nor the archive is a new file and still allowed. The result is cached
+per task id by the archive's and the snapshot's mtime. Old tasks without `base.tar.gz` fall back to
+parsing `snapshot.txt` (repomix plain: blocks of
 `================\nFile: <path>\n================\n<content>`; see `botlink-mcp/src/repomix-index.ts`
 and `botlink/snapshot.go`'s `parseSnapshot`) — that parse is lossy (trimmed whitespace, ambiguous
-trailing newline, forgeable `File:` headers), which is why the archive exists.
+trailing newline, forgeable `File:` headers), which is why the archive exists. Note that
+`git archive` honours `export-ignore`/`export-subst` in `.gitattributes`, so those files may differ
+from the checked-out tree.
 **Diff generation:** in a temp dir, `git init`, write the base files for the touched paths, commit,
 apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefixes; new files and deletes included). Remove the temp dir.
 
@@ -72,7 +83,7 @@ apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefi
 - `botlink create` gets new flags `-source <session name>` (required), `-root <dir>` (defaults to `-repo`) and `-model <hint>`.
   `-github` now **defaults to true**; `-github=false` opts out. Writes `meta.json` and a `created` event.
   Existing output lines stay as they are, plus one new line: `wait: curl -s "http://127.0.0.1:<port>/t/<id>/<token>/wait?timeout=14400"`.
-- The GitHub export repo contains the **real file tree from the parsed snapshot** (exactly what was secret-swept),
+- The GitHub export repo contains the **snapshot's path set with exact bytes from base.tar.gz** (exactly what was secret-swept),
   plus `PROMPT.md` (the prompt) and `README.md`. The README explains how to work: send edits through the MCP
   `apply_edits` tool, or through `POST <link>/edits`; a PR is also accepted and gets harvested.
 - `botlink sweep -older 72h`: for every task with a GitHub repo that is in state `picked_up`, or `completed`/`failed` and older than 24 h, or older than the `-older` value, run the existing cleanup.

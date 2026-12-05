@@ -898,15 +898,17 @@ func acceptPatch(w http.ResponseWriter, t *task, patch []byte, name string) {
 		return
 	}
 	// Raw diffs are now validated: git apply --check against the task's base
-	// files (exact bytes from base.tar.gz; the snapshot for old tasks). On
-	// failure 422 with git's error text, nothing stored. Harvested PR diffs
-	// do not pass through here (cmdHarvest stores them via storePatch).
-	base, err := taskBase(t.ID)
+	// files (exact bytes from base.tar.gz limited to the swept snapshot's
+	// paths; the snapshot for old tasks), and any path that is in the full
+	// archive but not in the snapshot is rejected up front. On failure 422
+	// with the error text, nothing stored. Harvested PR diffs do not pass
+	// through here (cmdHarvest stores them via storePatch).
+	base, unswept, err := taskBase(t.ID)
 	if err != nil {
 		http.Error(w, "snapshot unavailable", 500)
 		return
 	}
-	if err := checkPatch(base, patch); err != nil {
+	if err := checkPatch(base, unswept, patch); err != nil {
 		writeStr(w, 422, "text/plain; charset=utf-8", err.Error()+"\n")
 		return
 	}
