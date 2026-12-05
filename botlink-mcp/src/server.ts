@@ -435,14 +435,51 @@ function createMrtServer(): McpServer {
     "list_tasks",
     {
       title: "List Botlink Tasks",
-      description: "Lists all tasks (id, created, title, description). Needs admin_token only when the admin key is enabled.",
-      inputSchema: { admin_token: ADMIN_ARG },
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      description:
+        "Pulls tasks (including ones created on other hosts) and lists them with totals, state, progress, source, model, last event time, full task link (pass it to get_task) and GitHub repo. Filter by state, source or model. Needs admin_token only when the admin key is enabled.",
+      inputSchema: {
+        state: z.enum(["created", "delivered", "started", "progress", "completed", "failed", "picked_up"]).optional(),
+        source: z.string().optional().describe("substring of the source session name"),
+        model: z.string().optional().describe("substring of the model hint"),
+        sort: z.enum(["created", "status"]).default("created"),
+        order: z.enum(["desc", "asc"]).default("desc"),
+        limit: z.number().int().min(1).max(200).default(30),
+        admin_token: ADMIN_ARG,
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ admin_token }) => {
-      const r = await botlinkFetch("/", "", { headers: { Authorization: `Bearer ${admin_token ?? ""}` } });
-      if (!r.ok) return errorResult(`botlink index: HTTP ${r.status}`);
-      return textResult(r.text);
+    async ({ state, source, model, sort, order, limit, admin_token }) => {
+      try {
+        const r = await fetch(`${process.env.BOTLINK_ORIGIN ?? "http://127.0.0.1:8791"}/panel/api/tasks?pull=1&sort=${sort}&order=${order}`, {
+          headers: { Authorization: `Bearer ${admin_token ?? ""}` },
+          signal: AbortSignal.timeout(120_000),
+        });
+        if (!r.ok) return errorResult(`task list: HTTP ${r.status}`);
+        const all = (await r.json()) as Array<Record<string, string | number | undefined>>;
+        const has = (v: unknown, q?: string) => !q || String(v ?? "").toLowerCase().includes(q.toLowerCase());
+        const hits = all.filter((t) => (!state || t.state === state) && has(t.source_session, source) && has(t.model_hint, model));
+        const counts: Record<string, number> = {};
+        for (const t of all) counts[String(t.state)] = (counts[String(t.state)] ?? 0) + 1;
+        const one = (v: unknown) => String(v || "-").replace(/\s+/g, " ");
+        const lines = hits.slice(0, limit).map((t) =>
+          [
+            `- ${one(t.title)} [${t.state}${Number(t.pct) >= 0 ? ` ${t.pct}%` : ""}]`,
+            `  id: ${t.id} | source: ${one(t.source_session)} | model: ${one(t.model_hint)}`,
+            `  created: ${one(t.created)} | last event: ${one(t.last_event)}`,
+            `  link: ${t.link}`,
+            ...(t.github_repo ? [`  github: https://github.com/${t.github_repo}`] : []),
+          ].join("\n")
+        );
+        return textResult(
+          [
+            `${all.length} tasks (${Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(", ") || "none"}); ${hits.length} match, showing ${lines.length}.`,
+            ...(r.headers.get("x-botlink-pull") ? ["WARNING: pulling from the storage box failed; list may be incomplete."] : []),
+            ...lines,
+          ].join("\n")
+        );
+      } catch (err) {
+        return errorResult(err);
+      }
     }
   );
 

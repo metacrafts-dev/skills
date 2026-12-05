@@ -42,7 +42,7 @@ Lifecycle tools — **harness side** (the Claude Code session that owns the task
 | Tool | What it does |
 | --- | --- |
 | `create_task` | snapshot a repo on this host at a commit (repomix, secret-swept) with `source_session`/`root_dir`/`model_hint` meta; publishes the short-lived GitHub export repo by default (`github: true`); returns task id, link, GitHub repo URL and the wait command |
-| `list_tasks` | all tasks (needs the botlink admin token) |
+| `list_tasks` | pulls and lists tasks with totals, state and full links; filter by state/source/model (admin_token only if the admin key is on) |
 | `post_diff` | post a raw git diff to a task (legacy channel; web models use `apply_edits` instead) |
 | `harvest_prs` | pull new PR diffs from the task's GitHub export repo (admin token) |
 | `pickup_task` | mark the task `picked_up` (who=harness) and delete the task's GitHub export repo via `botlink cleanup <id>` (always run; the CLI itself skips repo-less tasks and is idempotent when the repo is already gone) |

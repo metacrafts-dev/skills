@@ -653,3 +653,19 @@ func TestAdminAuthOffByDefault(t *testing.T) {
 		t.Errorf("link = %q", got)
 	}
 }
+
+func TestPanelAPIPullsRemoteTasks(t *testing.T) {
+	oldDir, oldRemote := dir, remote
+	defer func() { dir, remote = oldDir, oldRemote }()
+	dir, remote = t.TempDir(), "box:botlink"
+	os.MkdirAll(filepath.Join(dir, "tasks"), 0o755)
+	bin := t.TempDir()
+	stub := "#!/bin/sh\nif [ \"$1\" = lsf ]; then echo remote-one/; else echo '{\"id\":\"remote-one\",\"token\":\"ab\"}' > \"$3/task.json\"; fi\n"
+	os.WriteFile(filepath.Join(bin, "rclone"), []byte(stub), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	w := httptest.NewRecorder()
+	panelAPITasks(w, httptest.NewRequest("GET", "/panel/api/tasks?pull=1", nil))
+	if !strings.Contains(w.Body.String(), `"remote-one"`) {
+		t.Errorf("pulled task missing: %s", w.Body.String())
+	}
+}

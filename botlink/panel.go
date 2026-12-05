@@ -14,10 +14,12 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -486,10 +488,32 @@ func panelDraftCount(id, who string) int {
 	return n
 }
 
+// pullRemoteTasks copies tasks that exist only on the storage box (created on
+// another host) into the local data dir, so listings include them.
+func pullRemoteTasks() error {
+	if remote == "" {
+		return nil
+	}
+	out, err := exec.Command("rclone", "lsf", "--dirs-only", remote+"/tasks/").Output()
+	if err != nil {
+		return err
+	}
+	for _, id := range strings.Fields(string(out)) {
+		loadTaskByID(strings.TrimSuffix(id, "/")) // validates the id and pulls it if missing
+	}
+	return nil
+}
+
 func panelAPITasks(w http.ResponseWriter, r *http.Request) {
 	if !adminOK(r) {
 		notFound(w)
 		return
+	}
+	if r.URL.Query().Get("pull") == "1" {
+		if err := pullRemoteTasks(); err != nil {
+			log.Printf("pull remote tasks: %v", err)
+			w.Header().Set("X-Botlink-Pull", "failed")
+		}
 	}
 	sortBy, order := normalizeSort(r.URL.Query().Get("sort"), r.URL.Query().Get("order"))
 	raw, _ := json.MarshalIndent(panelTasksSorted(sortBy, order), "", " ")
