@@ -9,6 +9,7 @@
 //
 //	botlink create -title "..." [-desc "..."] -prompt FILE -repo PATH [-sha REF]
 //	botlink serve
+//	botlink sweep [-older 72h] [-dry-run]
 package main
 
 import (
@@ -174,6 +175,16 @@ func syncDown(id string) {
 	}
 }
 
+// syncArgs builds the rclone argument list that pushes src to dst: copyto for
+// a single file (dst is the exact remote path — plain copy would nest the file
+// as dst/<basename>/<basename>), copy for a directory (dst is its parent).
+func syncArgs(src, dst string, isFile bool) []string {
+	if isFile {
+		return []string{"copyto", src, dst}
+	}
+	return []string{"copy", src, dst}
+}
+
 func syncUp(id, sub string) {
 	rd := remoteDir(id)
 	if rd == "" {
@@ -185,7 +196,11 @@ func syncUp(id, sub string) {
 		src = filepath.Join(src, sub)
 		dst = rd + "/" + sub
 	}
-	if err := exec.Command("rclone", "copy", src, dst).Run(); err != nil {
+	isFile := false
+	if st, err := os.Stat(src); err == nil {
+		isFile = st.Mode().IsRegular()
+	}
+	if err := exec.Command("rclone", syncArgs(src, dst, isFile)...).Run(); err != nil {
 		log.Printf("sync up %s/%s: %v", id, sub, err)
 	}
 }
@@ -236,10 +251,22 @@ func cmdCreate(args []string) int {
 	prompt := fs.String("prompt", "", "prompt file path, or - for stdin (required)")
 	repo := fs.String("repo", "", "git repository path (required)")
 	sha := fs.String("sha", "HEAD", "commit to snapshot")
-	github := fs.Bool("github", false, "also publish a short-lived GitHub repo (scenario 2)")
+	source := fs.String("source", "", "source session name (required)")
+	root := fs.String("root", "", "root dir recorded in meta.json (default: -repo)")
+	model := fs.String("model", "", "model hint recorded in meta.json")
+	github := fs.Bool("github", true, "also publish a short-lived GitHub repo (scenario 2; -github=false opts out)")
 	fs.Parse(args)
-	if *title == "" || *prompt == "" || *repo == "" {
+	if *title == "" || *prompt == "" || *repo == "" || *source == "" {
 		fs.Usage()
+		return 2
+	}
+	if *root == "" {
+		*root = *repo
+	}
+	// -source lands in the created event's who, so it gets the who rule too.
+	src, srcOK := validWho(*source)
+	if !srcOK {
+		fmt.Fprintf(os.Stderr, "error: bad -source %q: must be [a-z0-9._-]{1,40} after lowercasing\n", *source)
 		return 2
 	}
 	if remote == "" {
@@ -271,11 +298,9 @@ func cmdCreate(args []string) int {
 		fmt.Fprintf(os.Stderr, "error: repomix failed: %v\n", err)
 		return 2
 	}
-	for _, pat := range secretPats {
-		if pat.MatchString(snapshot) {
-			fmt.Fprintf(os.Stderr, "error: secret pattern %s found in snapshot; refusing to publish\n", pat)
-			return 3
-		}
+	if pat := secretHit([]byte(snapshot)); pat != nil {
+		fmt.Fprintf(os.Stderr, "error: secret pattern %s found in snapshot; refusing to publish\n", pat)
+		return 3
 	}
 
 	var promptBody []byte
@@ -287,6 +312,10 @@ func cmdCreate(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: read prompt: %v\n", err)
 		return 2
+	}
+	if pat := secretHit(promptBody); pat != nil {
+		fmt.Fprintf(os.Stderr, "error: secret pattern %s found in prompt; refusing to publish\n", pat)
+		return 3
 	}
 
 	// The 4-hex suffix keeps two boxes creating the same title on the same day
@@ -306,6 +335,14 @@ func cmdCreate(args []string) int {
 		return true
 	}
 	os.MkdirAll(filepath.Join(tdir, "diffs"), 0o755)
+	// Exact base bytes for the edits/draft machinery: a git archive of the
+	// pinned commit from the clean clone (base.tar.gz; never served over
+	// HTTP). Written before the chown so the recursive chown covers it.
+	if err := writeGitArchive(work, commit, filepath.Join(tdir, "base.tar.gz")); err != nil {
+		os.Remove(filepath.Join(tdir, "base.tar.gz"))
+		fmt.Fprintf(os.Stderr, "error: write base archive: %v\n", err)
+		return 2
+	}
 	// The CLI usually runs as root but the serving process runs as the
 	// unprivileged "botlink" user; without this chown the service cannot
 	// write posted diffs into CLI-created tasks.
@@ -317,21 +354,52 @@ func cmdCreate(args []string) int {
 	t := task{ID: id, Title: *title, Description: *desc, Token: newToken(),
 		Created: time.Now().Format("2006-01-02 15:04 MST"),
 		Repo:    filepath.Base(*repo), BaseSHA: commit}
-	if *github {
-		gr, err := publishGithub(t, tdir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: github publish failed (task kept locally): %v\n", err)
-			return 2
-		}
-		t.GithubRepo = gr
-	}
 	raw, _ := json.MarshalIndent(t, "", " ")
 	if !write("prompt.md", promptBody) || !write("snapshot.txt", []byte(snapshot)) || !write("task.json", raw) {
 		return 2
 	}
+	if err := writeMeta(id, map[string]string{
+		"source_session": src,
+		"root_dir":       *root,
+		"model_hint":     *model,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "error: write meta.json: %v\n", err)
+		return 2
+	}
+	if err := appendEvent(id, event{State: "created", Who: src, Pct: -1}); err != nil {
+		fmt.Fprintf(os.Stderr, "error: append created event: %v\n", err)
+		return 2
+	}
+	// The serving process (user botlink) appends to events.jsonl later; the
+	// CLI usually runs as root, so hand the file over like the task dir above.
+	if os.Geteuid() == 0 {
+		if err := exec.Command("chown", "botlink:botlink", filepath.Join(tdir, "events.jsonl")).Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: chown events.jsonl failed: %v\n", err)
+		}
+	}
+	if *github {
+		// publishGithub reads prompt.md/snapshot.txt from tdir, so it must run
+		// after the writes above; saveTask then records the repo name.
+		gr, err := publishGithub(t, tdir)
+		if err != nil {
+			if gr != "" { // the repo was created: don't strand an empty public orphan
+				if dout, derr := run("gh", "repo", "delete", gr, "--yes"); derr != nil && !ghRepoGone(errText(dout, derr)) {
+					fmt.Fprintf(os.Stderr, "warning: delete of half-published repo %s: %v: %s\n", gr, derr, dout)
+				}
+			}
+			fmt.Fprintf(os.Stderr, "error: github publish failed (task kept locally): %v\n", err)
+			return 2
+		}
+		t.GithubRepo = gr
+		if err := saveTask(&t); err != nil {
+			fmt.Fprintf(os.Stderr, "error: save task.json: %v (github repo %s is live; delete manually)\n", err, gr)
+			return 2
+		}
+	}
 	syncUp(id, "")
 	fmt.Printf("created %s\n", id)
 	fmt.Printf("link: http://HOST:%s/t/%s/%s\n", port, id, t.Token)
+	fmt.Printf("wait: curl -s \"http://127.0.0.1:%s/t/%s/%s/wait?timeout=14400\"\n", port, id, t.Token)
 	if t.GithubRepo != "" {
 		fmt.Printf("github: https://github.com/%s (short-lived; delete with: botlink cleanup %s)\n",
 			t.GithubRepo, id)
@@ -364,12 +432,9 @@ func publishGithub(t task, tdir string) (string, error) {
 			return name, fmt.Errorf("%v: %s", err, out)
 		}
 	}
-	readme := "Files for the bot task:\n- prompt.md - the task instructions (read this first)\n" +
-		"- snapshot.txt - the whole repository as one text file (repomix plain style, base commit " +
-		t.BaseSHA + ")\n\nOpen a pull request against this repo with your changes when done.\n"
-	os.WriteFile(filepath.Join(tmp, "README.md"), []byte(readme), 0o644)
-	os.WriteFile(filepath.Join(tmp, "prompt.md"), mustRead(filepath.Join(tdir, "prompt.md")), 0o644)
-	os.WriteFile(filepath.Join(tmp, "snapshot.txt"), mustRead(filepath.Join(tdir, "snapshot.txt")), 0o644)
+	if err := writeExportTree(tmp, t, tdir); err != nil {
+		return name, err
+	}
 	for _, c := range [][]string{{"git", "add", "."}, {"git", "commit", "-qm", "bot task export"},
 		{"git", "branch", "-M", "main"}} {
 		if out, err := run2(tmp, c[0], c[1:]...); err != nil {
@@ -546,9 +611,14 @@ func cmdCleanup(id string) int {
 		fmt.Fprintln(os.Stderr, "error: task has no github repo")
 		return 2
 	}
+	// Idempotent: sweep may race or repeat; a repo that is already gone is fine.
+	// gh writes errors to stderr and run() captures stdout only, so match on both.
 	if out, err := run("gh", "repo", "delete", t.GithubRepo, "--yes"); err != nil {
-		fmt.Fprintf(os.Stderr, "error: gh repo delete: %v: %s\n", err, out)
-		return 2
+		full := errText(out, err)
+		if !ghRepoGone(full) {
+			fmt.Fprintf(os.Stderr, "error: gh repo delete: %v: %s\n", err, full)
+			return 2
+		}
 	}
 	t.GithubRepo = ""
 	if err := saveTask(t); err != nil {
@@ -587,11 +657,30 @@ name: <input name="name" value="bot" size="20">
 __DIFFLIST__
 <h2>How to work on this task</h2>
 <ol>
-<li>Download the snapshot; it is the whole repository at commit <code>__SHA__</code>.</li>
-<li>Follow the prompt above; make your changes on top of that exact code.</li>
-<li>Produce a git diff (<code>git diff</code>) against the base commit.</li>
-<li>POST the diff to this link as shown above. Do not push anywhere; there is no git access.</li>
+<li>Download the snapshot; it is the whole repository at commit <code>__SHA__</code>. Follow the prompt above; make your changes on top of that exact code.</li>
+<li>Report status: <code>POST /t/__ID__/__TOKEN__/status</code> with JSON
+<code>{"state":"started","who":"your-name","note":"what you are doing","pct":10}</code>.
+If you cannot POST, use the GET form:
+<code>GET /t/__ID__/__TOKEN__/status/set?state=started&amp;who=your-name&amp;note=...&amp;pct=10</code>.</li>
+<li>Send your changes as <b>edits</b> (preferred):
+<code>POST /t/__ID__/__TOKEN__/edits?name=your-name</code> with JSON like
+<pre>{"edits":[
+  {"path":"src/app.go","search":"old line","replace":"new line"},
+  {"path":"docs/notes.md","content":"whole new file content"}
+]}</pre>
+<code>search</code> must match exactly once; <code>{"path":"old.txt","delete":true}</code> deletes a file.
+Edits are applied all-or-nothing and botlink turns them into the real git diff.</li>
+<li>Check your work: <code>GET /t/__ID__/__TOKEN__/draft?name=your-name</code> shows the real git diff of your draft.</li>
+<li>Finish: <code>POST /t/__ID__/__TOKEN__/draft/submit?name=your-name</code>, then
+<code>POST .../status</code> with <code>"state":"completed"</code> and a summary note.</li>
+<li>Fallback: posting the raw <code>git diff</code> to <code>diffs</code> (above) still works,
+but edits are preferred — hand-written diffs often do not apply. Do not push anywhere; there is no git access.</li>
 </ol>
+<p>On the botlink MCP server the same flow is: <code>task_status</code>, <code>apply_edits</code>,
+<code>read_snapshot_files</code> (batch reads), <code>get_draft_diff</code>, <code>complete_task</code>.
+Report <code>delivered</code> first, then <code>started</code>.
+Round rule: at most 30 tool calls per round; end each round with a <code>progress</code> status note,
+then stop and ask the user to reply "continue".</p>
 <p>The diff will be reviewed and merged by the repository owners.</p>
 <p><a href="/help">How botlink works — help</a></p>
 </body></html>`
@@ -675,17 +764,24 @@ you were given:</p>
 <tr><td>The task page (prompt + instructions)</td><td><code>GET BASE/</code></td></tr>
 <tr><td>The prompt alone</td><td><code>GET BASE/prompt</code></td></tr>
 <tr><td>The whole repo snapshot (repomix, plain text)</td><td><code>GET BASE/snapshot</code></td></tr>
+<tr><td>Report status</td><td><code>POST BASE/status</code> with JSON <code>{"state","who","note","pct"}</code>; GET-only fetchers: <code>GET BASE/status/set?state=...&amp;who=...&amp;note=...&amp;pct=...</code></td></tr>
+<tr><td>Send your changes (preferred over diffs)</td><td><code>POST BASE/edits?name=your-name</code> with JSON <code>{"edits":[E]}</code>; E = <code>{"path","search","replace"}</code> or <code>{"path","content"}</code> or <code>{"path","delete":true}</code></td></tr>
+<tr><td>See your draft as a real git diff</td><td><code>GET BASE/draft?name=your-name</code></td></tr>
+<tr><td>Submit the draft</td><td><code>POST BASE/draft/submit?name=your-name</code>, then status <code>completed</code></td></tr>
 <tr><td>Post your diff (body = the git diff)</td><td><code>POST BASE/diffs?name=your-name</code> with <code>Content-Type: text/plain</code></td></tr>
 <tr><td>Post your diff without POST (crawler-style fetchers: Gemini/Neon)</td><td><code>GET BASE/submit?name=your-name&amp;diff=&lt;url-encoded git diff&gt;</code> (under 12 KB)</td></tr>
 <tr><td>List posted diffs (also shown on the task page)</td><td><code>GET BASE/diffs</code></td></tr>
 </table>
 <ol>
-<li>Download the snapshot — it is the repository exactly at the commit named on the task page.</li>
-<li>Recreate it as a git repo (repomix plain style carries the file paths), apply the prompt.</li>
-<li>Make a <code>git diff</code> against that base commit.</li>
-<li>POST the diff to <code>BASE/diffs?name=&lt;you&gt;</code>. Do not push anywhere; there is no git access.</li>
+<li>Download the snapshot — it is the repository exactly at the commit named on the task page; apply the prompt on top of that code.</li>
+<li>Report <code>delivered</code> first, then <code>started</code>; work in rounds of at most 30 tool calls; end each round with a <code>progress</code> status and ask the user to reply "continue".</li>
+<li>Send changes as edits: <code>POST BASE/edits?name=&lt;you&gt;</code> (whole files or search/replace edits, all-or-nothing); check them with <code>GET BASE/draft?name=&lt;you&gt;</code>.</li>
+<li>Finish: <code>POST BASE/draft/submit?name=&lt;you&gt;</code>, then status <code>completed</code> with a summary note.</li>
+<li>Fallback: the raw <code>git diff</code> POST to <code>BASE/diffs?name=&lt;you&gt;</code> still works. Do not push anywhere; there is no git access.</li>
 </ol>
-<p>Your diff is reviewed and merged by the repository owners. Diffs must stay under 64 MB.</p>
+<p>Through the botlink MCP server the same flow is: <code>task_status</code>, <code>apply_edits</code>,
+<code>read_snapshot_files</code>, <code>get_draft_diff</code>, <code>complete_task</code>.
+Your diff is reviewed and merged by the repository owners. Diffs must stay under 64 MB.</p>
 
 <h2>Creating a task (server side)</h2>
 <pre>botlink create -title "readable title" -desc "readable description" \
@@ -699,6 +795,7 @@ through the storage box.</p>
 <tr><td><code>GET /health</code></td><td>liveness, no token</td></tr>
 <tr><td><code>GET /help</code></td><td>this page, no token</td></tr>
 <tr><td><code>GET /</code></td><td>task index, needs an <code>Authorization: Bearer ADMIN_TOKEN</code> header</td></tr>
+<tr><td><code>GET /panel</code></td><td>admin panel, needs the admin token (Bearer header or the <code>botlink_admin</code> cookie from <code>/panel?key=</code>)</td></tr>
 </table>
 <p>Wrong or missing token always answers 404. Responses are never cacheable.</p>
 </body></html>`
@@ -798,6 +895,21 @@ func acceptPatch(w http.ResponseWriter, t *task, patch []byte, name string) {
 	ddir := filepath.Join(dir, "tasks", t.ID, "diffs")
 	if len(strings.TrimSpace(string(patch))) == 0 {
 		writeStr(w, 400, "text/plain; charset=utf-8", "empty patch\n")
+		return
+	}
+	// Raw diffs are now validated: git apply --check against the task's base
+	// files (exact bytes from base.tar.gz limited to the swept snapshot's
+	// paths; the snapshot for old tasks), and any path that is in the full
+	// archive but not in the snapshot is rejected up front. On failure 422
+	// with the error text, nothing stored. Harvested PR diffs do not pass
+	// through here (cmdHarvest stores them via storePatch).
+	base, unswept, err := taskBase(t.ID)
+	if err != nil {
+		http.Error(w, "snapshot unavailable", 500)
+		return
+	}
+	if err := checkPatch(base, unswept, patch); err != nil {
+		writeStr(w, 422, "text/plain; charset=utf-8", err.Error()+"\n")
 		return
 	}
 	name = nameSan.ReplaceAllString(name, "")
@@ -916,15 +1028,28 @@ func cmdServe() error {
 	mux.HandleFunc("GET /{$}", index)
 	mux.HandleFunc("GET /help", helpPage)
 	mux.HandleFunc("GET /help/", helpPage)
+	mux.HandleFunc("GET /panel", panelHome)
+	mux.HandleFunc("GET /panel/t/{id}", panelTask)
+	mux.HandleFunc("GET /panel/api/tasks", panelAPITasks)
 	mux.HandleFunc("GET /robots.txt", robots)
 	mux.HandleFunc("GET /t/{id}/{token}", taskPage)
-	mux.HandleFunc("GET /t/{id}/{token}/", taskPage) // trailing-slash form; actions below override
+	// trailing-slash form only: with a plain "/..." subtree pattern any
+	// unknown subpath (e.g. /t/id/token/base.tar.gz) would render the page
+	// instead of 404, and no unknown task file may ever be reachable.
+	mux.HandleFunc("GET /t/{id}/{token}/{$}", taskPage)
 	mux.HandleFunc("GET /t/{id}/{token}/prompt", taskFile("prompt.md", "text/plain; charset=utf-8"))
 	mux.HandleFunc("GET /t/{id}/{token}/snapshot", taskFile("snapshot.txt", "text/plain; charset=utf-8"))
 	mux.HandleFunc("GET /t/{id}/{token}/diffs", diffs)
 	mux.HandleFunc("POST /t/{id}/{token}/diffs", diffs)
 	mux.HandleFunc("GET /t/{id}/{token}/submit", submitGet)
 	mux.HandleFunc("GET /t/{id}/{token}/diff/{name}", diffDownload)
+	mux.HandleFunc("POST /t/{id}/{token}/status", statusPost)
+	mux.HandleFunc("GET /t/{id}/{token}/status", statusGet)
+	mux.HandleFunc("GET /t/{id}/{token}/status/set", statusSet)
+	mux.HandleFunc("GET /t/{id}/{token}/wait", waitTask)
+	mux.HandleFunc("POST /t/{id}/{token}/edits", editsPost)
+	mux.HandleFunc("GET /t/{id}/{token}/draft", draftGet)
+	mux.HandleFunc("POST /t/{id}/{token}/draft/submit", draftSubmit)
 	addr := bind + ":" + port
 	log.Printf("botlink serving on %s, data %s, remote %s", addr, dir, orDefault(remote, "disabled"))
 	srv := &http.Server{
@@ -956,7 +1081,7 @@ func logRequest(next http.Handler) http.Handler {
 func main() {
 	log.SetFlags(log.LstdFlags)
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: botlink create|serve")
+		fmt.Fprintln(os.Stderr, "usage: botlink create|serve|sweep")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -980,12 +1105,14 @@ func main() {
 			os.Exit(2)
 		}
 		os.Exit(cmdDelete(os.Args[2]))
+	case "sweep":
+		os.Exit(cmdSweep(os.Args[2:]))
 	case "serve":
 		if err := cmdServe(); err != nil {
 			log.Fatal(err)
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: botlink create|serve")
+		fmt.Fprintln(os.Stderr, "usage: botlink create|serve|sweep")
 		os.Exit(2)
 	}
 }
