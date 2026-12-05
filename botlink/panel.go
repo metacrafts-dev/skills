@@ -1,22 +1,44 @@
 package main
 
-// Admin panel (parcel P4): admin-token-gated HTML pages and a JSON feed over
-// the same task dir the token routes serve. Stdlib html/template only, no JS;
-// the pages carry the harden() headers (which already send a CSP allowing
-// inline styles) and auto-refresh every 15 s.
+// Admin panel: mobile-first HTML pages (html/template + embedded CSS/JS),
+// markdown "bot mode" via content negotiation, sorting, multi-select bulk
+// copy/delete, and the JSON task feed.
 
 import (
+	"crypto/rand"
 	"crypto/subtle"
+	"embed"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 )
+
+//go:embed panel.css panel_list.html panel_detail.html
+var panelFS embed.FS
+
+var (
+	panelCSSBytes, _ = panelFS.ReadFile("panel.css")
+	panelCSS         = template.CSS(panelCSSBytes)
+	panelFuncs       = template.FuncMap{"stateClass": panelStateClass}
+	panelListPage    = template.Must(template.New("panel_list.html").Funcs(panelFuncs).ParseFS(panelFS, "panel_list.html"))
+	panelDetailPage  = template.Must(template.New("panel_detail.html").Funcs(panelFuncs).ParseFS(panelFS, "panel_detail.html"))
+)
+
+var panelStatesOrder = []string{
+	"created", "delivered", "started", "progress", "completed", "failed", "picked_up",
+}
 
 // adminOK reports whether the request carries the admin token: either an
 // Authorization: Bearer header (like the index route) or the botlink_admin
@@ -58,33 +80,103 @@ func panelKeyLogin(w http.ResponseWriter, r *http.Request, key string) bool {
 	return true
 }
 
+func wantsMarkdown(r *http.Request) bool {
+	switch strings.ToLower(r.URL.Query().Get("format")) {
+	case "md":
+		return true
+	case "html":
+		return false
+	}
+	return !strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
+}
+
+func newPanelNonce() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func writePanelHTML(w http.ResponseWriter, code int, body, nonce string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.Header().Set("Vary", "Accept")
+	harden(w)
+	if nonce != "" {
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-"+nonce+"'; connect-src 'self'; form-action 'self'")
+	}
+	w.WriteHeader(code)
+	io.WriteString(w, body)
+}
+
+func writePanelMarkdown(w http.ResponseWriter, body string) {
+	w.Header().Set("Vary", "Accept")
+	writeStr(w, http.StatusOK, "text/markdown; charset=utf-8", body)
+}
+
 func panelHome(w http.ResponseWriter, r *http.Request) {
 	if panelKeyLogin(w, r, r.URL.Query().Get("key")) {
 		return
 	}
+	md := wantsMarkdown(r)
 	if !adminOK(r) {
+		w.Header().Set("Vary", "Accept")
+		if md {
+			writeStr(w, http.StatusUnauthorized, "text/plain; charset=utf-8",
+				"Unauthorized: send Authorization: Bearer <admin key>\n")
+			return
+		}
 		panelLoginForm(w, "")
 		return
 	}
+	sortBy, order := normalizeSort(r.URL.Query().Get("sort"), r.URL.Query().Get("order"))
+	rows := panelTasksSorted(sortBy, order)
+	counts := panelStateCounts(rows)
+	if md {
+		writePanelMarkdown(w, renderListMarkdown(rows, counts, sortBy, order))
+		return
+	}
+	nonce := newPanelNonce()
+	data := panelListData{
+		CSS:    panelCSS,
+		Nonce:  nonce,
+		Total:  len(rows),
+		Counts: counts,
+		Sort:   sortBy,
+		Order:  order,
+		Rows:   rows,
+	}
 	var b strings.Builder
-	if err := panelListPage.Execute(&b, panelTasks()); err != nil {
+	if err := panelListPage.Execute(&b, data); err != nil {
 		writeStr(w, 500, "text/plain; charset=utf-8", "panel render failed\n")
 		return
 	}
-	writeStr(w, 200, "text/html; charset=utf-8", b.String())
+	writePanelHTML(w, http.StatusOK, b.String(), nonce)
 }
 
-// panelLoginForm is what an unauthenticated /panel shows: a key form that POSTs
-// back to /panel (a POST keeps the key out of URLs and proxy logs). 401, not 404.
+// panelLoginForm is what an unauthenticated HTML /panel shows: a key form that
+// POSTs back to /panel (keeping the key out of URLs and proxy logs). 401, not 404.
 func panelLoginForm(w http.ResponseWriter, msg string) {
+	w.Header().Set("Vary", "Accept")
 	harden(w)
-	writeStr(w, http.StatusUnauthorized, "text/html; charset=utf-8", `<!doctype html><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>botlink panel</title>
-<body style="font-family:system-ui;max-width:24rem;margin:4rem auto">
-<h1>botlink panel</h1>`+template.HTMLEscapeString(msg)+`
-<form method="post" action="/panel"><label>Admin key<br>
-<input type="password" name="key" autocomplete="current-password" required autofocus style="width:100%"></label>
-<p><button type="submit">Open panel</button></p></form></body>`)
+	errHTML := ""
+	if msg != "" {
+		errHTML = `<p class="alert" role="alert">` + template.HTMLEscapeString(msg) + `</p>`
+	}
+	writeStr(w, http.StatusUnauthorized, "text/html; charset=utf-8", `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>botlink panel</title>
+<style>`+string(panelCSS)+`</style></head>
+<body><div class="login-wrap"><div class="login-card">
+<h1>botlink panel</h1>`+errHTML+`
+<form method="post" action="/panel">
+<p><label>Admin key<br>
+<input type="password" name="key" autocomplete="current-password" required autofocus></label></p>
+<p><button class="btn btn-primary" type="submit">Open panel</button></p>
+</form></div></div></body></html>`)
 }
 
 // panelLoginPost answers the form: right key → cookie + 303 to /panel.
@@ -93,34 +185,211 @@ func panelLoginPost(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err == nil && panelKeyLogin(w, r, r.PostFormValue("key")) {
 		return
 	}
-	panelLoginForm(w, "<p style=\"color:#b00\">Wrong key.</p>")
+	panelLoginForm(w, "Wrong key.")
+}
+
+type panelStateCount struct {
+	State string
+	Count int
+	Class string
+}
+
+type panelListData struct {
+	CSS    template.CSS
+	Nonce  string
+	Total  int
+	Counts []panelStateCount
+	Sort   string
+	Order  string
+	Rows   []panelRow
 }
 
 // panelRow is one line of the list page and one object of /panel/api/tasks.
 // Link carries the task token: with the admin key off, the panel is public.
 type panelRow struct {
-	ID            string `json:"id"`
-	Title         string `json:"title"`
-	Description   string `json:"description,omitempty"`
-	Created       string `json:"created"`
-	GithubRepo    string `json:"github_repo,omitempty"`
-	State         string `json:"state"`
-	Pct           int    `json:"pct"`
-	SourceSession string `json:"source_session,omitempty"`
-	RootDir       string `json:"root_dir,omitempty"`
-	ModelHint     string `json:"model_hint,omitempty"`
-	LastEvent     string `json:"last_event,omitempty"`
+	ID             string `json:"id"`
+	Title          string `json:"title"`
+	Description    string `json:"description,omitempty"`
+	Created        string `json:"created"`
+	GithubRepo     string `json:"github_repo,omitempty"`
+	State          string `json:"state"`
+	Pct            int    `json:"pct"`
+	SourceSession  string `json:"source_session,omitempty"`
+	RootDir        string `json:"root_dir,omitempty"`
+	ModelHint      string `json:"model_hint,omitempty"`
+	LastEvent      string `json:"last_event,omitempty"`
+	LastEventState string `json:"last_event_state,omitempty"`
+	LastEventWho   string `json:"last_event_who,omitempty"`
+	LastEventNote  string `json:"last_event_note,omitempty"`
 
 	Link string `json:"link"`
 
-	createdTs string // list ordering key: created event ts, else task.json Created
+	createdTs      string // list ordering key: created event ts, else task.json Created
+	CreatedRel     string `json:"-"`
+	CreatedUTC     string `json:"-"`
+	LastEventRel   string `json:"-"`
+	LastEventUTC   string `json:"-"`
+	LastEventShort string `json:"-"`
+	ShortLink      string `json:"-"`
+	ShortGithub    string `json:"-"`
+}
+
+func panelStateCounts(rows []panelRow) []panelStateCount {
+	countsMap := make(map[string]int, len(panelStatesOrder))
+	for _, r := range rows {
+		countsMap[r.State]++
+	}
+	out := make([]panelStateCount, 0, len(panelStatesOrder))
+	for _, st := range panelStatesOrder {
+		out = append(out, panelStateCount{
+			State: st,
+			Count: countsMap[st],
+			Class: panelStateClass(st),
+		})
+	}
+	return out
+}
+
+func normalizeSort(sortBy, order string) (string, string) {
+	if sortBy != "status" {
+		sortBy = "created"
+	}
+	if order != "asc" {
+		order = "desc"
+	}
+	return sortBy, order
+}
+
+func statusSortRank(state string) int {
+	switch state {
+	case "progress":
+		return 0
+	case "started":
+		return 1
+	case "delivered":
+		return 2
+	case "created":
+		return 3
+	case "completed":
+		return 4
+	case "failed":
+		return 5
+	case "picked_up":
+		return 6
+	default:
+		return 7
+	}
+}
+
+func parsePanelTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04 MST", "2006-01-02 15:04 UTC"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func formatUTCTime(s string) string {
+	if t, ok := parsePanelTime(s); ok {
+		return t.UTC().Format("2006-01-02 15:04:05 UTC")
+	}
+	return s
+}
+
+func formatRelTime(s string, now time.Time) string {
+	t, ok := parsePanelTime(s)
+	if !ok {
+		return s
+	}
+	d := now.Sub(t)
+	if d < time.Minute {
+		return "just now"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%d min ago", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%d hr ago", int(d.Hours()))
+	}
+	if d < 30*24*time.Hour {
+		return fmt.Sprintf("%d d ago", int(d.Hours()/24))
+	}
+	return t.UTC().Format("2006-01-02")
+}
+
+func truncEllipsis(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
+}
+
+func collapseSpaces(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func shortenTaskLink(id, token string) string {
+	return "…/t/" + truncEllipsis(id, 16) + "/" + truncEllipsis(token, 6)
+}
+
+func shortenGithub(repo string) string {
+	if len([]rune(repo)) <= 28 {
+		return repo
+	}
+	if owner, name, ok := strings.Cut(repo, "/"); ok {
+		return owner + "/" + truncEllipsis(name, 16)
+	}
+	return truncEllipsis(repo, 28)
+}
+
+func newerCreated(a, b panelRow) bool {
+	ta, oka := parsePanelTime(a.createdTs)
+	tb, okb := parsePanelTime(b.createdTs)
+	if oka && okb && !ta.Equal(tb) {
+		return ta.After(tb)
+	}
+	if a.createdTs != b.createdTs {
+		return a.createdTs > b.createdTs
+	}
+	return a.ID > b.ID
+}
+
+func sortPanelRows(rows []panelRow, sortBy, order string) {
+	sortBy, order = normalizeSort(sortBy, order)
+	sort.SliceStable(rows, func(i, j int) bool {
+		if sortBy == "status" {
+			ri, rj := statusSortRank(rows[i].State), statusSortRank(rows[j].State)
+			if ri != rj {
+				if order == "asc" {
+					return ri > rj
+				}
+				return ri < rj
+			}
+			return newerCreated(rows[i], rows[j])
+		}
+		if order == "asc" {
+			return newerCreated(rows[j], rows[i])
+		}
+		return newerCreated(rows[i], rows[j])
+	})
 }
 
 // panelTasks lists every locally readable task the same way index() does
 // (skip unreadable/unparsable task.json; no per-task remote pull), newest created first.
 func panelTasks() []panelRow {
+	return panelTasksSorted("created", "desc")
+}
+
+func panelTasksSorted(sortBy, order string) []panelRow {
 	entries, _ := os.ReadDir(filepath.Join(dir, "tasks"))
 	rows := []panelRow{}
+	now := time.Now().UTC()
 	for _, e := range entries {
 		raw, err := os.ReadFile(filepath.Join(dir, "tasks", e.Name(), "task.json"))
 		if err != nil {
@@ -130,18 +399,24 @@ func panelTasks() []panelRow {
 		if json.Unmarshal(raw, &t) != nil {
 			continue
 		}
-		rows = append(rows, panelRowFor(&t))
+		rows = append(rows, panelRowForAt(&t, now))
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].createdTs > rows[j].createdTs })
+	sortPanelRows(rows, sortBy, order)
 	return rows
 }
 
 func panelRowFor(t *task) panelRow {
+	return panelRowForAt(t, time.Now().UTC())
+}
+
+func panelRowForAt(t *task, now time.Time) panelRow {
 	row := panelRow{
 		ID: t.ID, Title: t.Title, Description: t.Description,
 		Created: t.Created, GithubRepo: t.GithubRepo,
 		State: "created", Pct: -1,
-		Link: publicURL + "/t/" + t.ID + "/" + t.Token + "/",
+		Link:        publicURL + "/t/" + t.ID + "/" + t.Token + "/",
+		ShortLink:   shortenTaskLink(t.ID, t.Token),
+		ShortGithub: shortenGithub(t.GithubRepo),
 	}
 	if m, err := readMeta(t.ID); err == nil {
 		row.SourceSession, row.RootDir, row.ModelHint = m["source_session"], m["root_dir"], m["model_hint"]
@@ -149,12 +424,21 @@ func panelRowFor(t *task) panelRow {
 	evs, _ := readEvents(t.ID)
 	row.State, row.Pct = deriveState(evs)
 	if len(evs) > 0 { // events are chronological: the last one is the newest
-		row.LastEvent = evs[len(evs)-1].TS
+		last := evs[len(evs)-1]
+		row.LastEvent = last.TS
+		row.LastEventState = last.State
+		row.LastEventWho = last.Who
+		row.LastEventNote = last.Note
+		row.LastEventRel = formatRelTime(last.TS, now)
+		row.LastEventUTC = formatUTCTime(last.TS)
+		row.LastEventShort = truncEllipsis(collapseSpaces(last.Note), 120)
 		row.createdTs = evs[0].TS // the created event comes first
 	}
 	if row.createdTs == "" {
 		row.createdTs = t.Created // pre-lifecycle task without events: fall back to task.json
 	}
+	row.CreatedRel = formatRelTime(row.createdTs, now)
+	row.CreatedUTC = formatUTCTime(row.createdTs)
 	return row
 }
 
@@ -207,8 +491,80 @@ func panelAPITasks(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	raw, _ := json.MarshalIndent(panelTasks(), "", " ")
+	sortBy, order := normalizeSort(r.URL.Query().Get("sort"), r.URL.Query().Get("order"))
+	raw, _ := json.MarshalIndent(panelTasksSorted(sortBy, order), "", " ")
 	writeBytes(w, 200, "application/json", append(raw, '\n'))
+}
+
+type panelDeleteFailure struct {
+	ID    string `json:"id"`
+	Error string `json:"error"`
+}
+
+func panelAPIDelete(w http.ResponseWriter, r *http.Request) {
+	if !adminOK(r) {
+		notFound(w)
+		return
+	}
+	if r.Header.Get("X-Botlink-Panel") != "1" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing X-Botlink-Panel header"})
+		return
+	}
+	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if ct != "application/json" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Content-Type must be application/json"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "request body too large") {
+			code = http.StatusRequestEntityTooLarge
+		}
+		writeJSON(w, code, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	if req.IDs == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing ids"})
+		return
+	}
+	if len(req.IDs) > 200 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many ids (max 200)"})
+		return
+	}
+	deleted := []string{}
+	failed := []panelDeleteFailure{}
+	seen := make(map[string]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		t, err := loadTaskByID(id)
+		if err != nil {
+			failed = append(failed, panelDeleteFailure{ID: id, Error: err.Error()})
+			continue
+		}
+		if t.GithubRepo != "" {
+			if err := cleanupTask(t); err != nil {
+				failed = append(failed, panelDeleteFailure{ID: id, Error: err.Error()})
+				continue
+			}
+		}
+		if err := deleteTask(id); err != nil {
+			failed = append(failed, panelDeleteFailure{ID: id, Error: err.Error()})
+			continue
+		}
+		deleted = append(deleted, id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": deleted,
+		"failed":  failed,
+	})
 }
 
 // panelDraft is one draft overlay shown on the detail page.
@@ -218,14 +574,27 @@ type panelDraft struct {
 	URL   string
 }
 
+type panelEvent struct {
+	TS    string
+	Rel   string
+	UTC   string
+	State string
+	Who   string
+	Note  string
+	Pct   int
+}
+
 type panelDetailData struct {
-	Row    panelRow
-	Token  string
-	Meta   map[string]string
-	Prompt string
-	Events []event
-	Drafts []panelDraft
-	Diffs  []string
+	CSS         template.CSS
+	Nonce       string
+	Row         panelRow
+	Token       string
+	Meta        map[string]string
+	Prompt      string
+	PromptLines int
+	Events      []panelEvent
+	Drafts      []panelDraft
+	Diffs       []string
 }
 
 func panelTask(w http.ResponseWriter, r *http.Request) {
@@ -238,7 +607,8 @@ func panelTask(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	d := panelDetailData{Row: panelRowFor(t), Token: t.Token, Meta: map[string]string{}}
+	now := time.Now().UTC()
+	d := panelDetailData{Row: panelRowForAt(t, now), Token: t.Token, Meta: map[string]string{}}
 	if m, err := readMeta(t.ID); err == nil {
 		d.Meta = m
 	}
@@ -247,8 +617,21 @@ func panelTask(w http.ResponseWriter, r *http.Request) {
 	} else {
 		d.Prompt = "(prompt.md missing)"
 	}
+	if d.Prompt != "" {
+		d.PromptLines = strings.Count(strings.TrimSuffix(d.Prompt, "\n"), "\n") + 1
+	}
 	evs, _ := readEvents(t.ID)
-	d.Events = panelNewestFirst(evs)
+	for _, ev := range panelNewestFirst(evs) {
+		d.Events = append(d.Events, panelEvent{
+			TS:    ev.TS,
+			Rel:   formatRelTime(ev.TS, now),
+			UTC:   formatUTCTime(ev.TS),
+			State: ev.State,
+			Who:   ev.Who,
+			Note:  ev.Note,
+			Pct:   ev.Pct,
+		})
+	}
 	for _, who := range panelDraftWhos(t.ID) {
 		d.Drafts = append(d.Drafts, panelDraft{
 			Who: who, Count: panelDraftCount(t.ID, who),
@@ -262,12 +645,210 @@ func panelTask(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if wantsMarkdown(r) {
+		writePanelMarkdown(w, renderDetailMarkdown(d))
+		return
+	}
+	d.CSS = panelCSS
+	d.Nonce = newPanelNonce()
 	var b strings.Builder
 	if err := panelDetailPage.Execute(&b, d); err != nil {
 		writeStr(w, 500, "text/plain; charset=utf-8", "panel render failed\n")
 		return
 	}
-	writeStr(w, 200, "text/html; charset=utf-8", b.String())
+	writePanelHTML(w, http.StatusOK, b.String(), d.Nonce)
+}
+
+// mdInline sanitizes user-controlled text so it cannot break markdown tables,
+// headings, lists, or links.
+func mdInline(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\t", " ")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\\', '|', '`', '[', ']', '<', '>':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func mdOrDash(s string) string {
+	if strings.TrimSpace(s) == "" {
+		return "—"
+	}
+	return mdInline(s)
+}
+
+func mdCodeFence(s string) string {
+	maxRun, cur := 0, 0
+	for _, r := range s {
+		if r == '`' {
+			cur++
+			if cur > maxRun {
+				maxRun = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	n := maxRun + 1
+	if n < 3 {
+		n = 3
+	}
+	fence := strings.Repeat("`", n)
+	body := strings.ReplaceAll(s, "\r\n", "\n")
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	return fence + "\n" + body + fence + "\n"
+}
+
+func renderListMarkdown(rows []panelRow, counts []panelStateCount, sortBy, order string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# botlink tasks\n\nTotal: %d", len(rows))
+	for _, c := range counts {
+		fmt.Fprintf(&b, " | %s: %d", c.State, c.Count)
+	}
+	fmt.Fprintf(&b, "\nSort: %s %s\n\n", sortBy, order)
+	if len(rows) == 0 {
+		b.WriteString("_No tasks._\n")
+		return b.String()
+	}
+	b.WriteString("| id | title | state | pct | source | model | created | last event | task link | github |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, r := range rows {
+		pct := "—"
+		if r.Pct >= 0 {
+			pct = fmt.Sprintf("%d%%", r.Pct)
+		}
+		created := mdInline(r.CreatedRel)
+		if r.CreatedUTC != "" && r.CreatedUTC != r.CreatedRel {
+			created += " (" + mdInline(r.CreatedUTC) + ")"
+		}
+		lastEv := "—"
+		if r.LastEvent != "" {
+			parts := []string{mdInline(r.LastEventRel)}
+			if r.LastEventUTC != "" && r.LastEventUTC != r.LastEventRel {
+				parts[0] += " (" + mdInline(r.LastEventUTC) + ")"
+			}
+			if r.LastEventState != "" {
+				parts = append(parts, mdInline(r.LastEventState))
+			}
+			if r.LastEventWho != "" {
+				parts = append(parts, mdInline(r.LastEventWho))
+			}
+			if r.LastEventShort != "" {
+				parts = append(parts, mdInline(r.LastEventShort))
+			}
+			lastEv = strings.Join(parts, " · ")
+		}
+		gh := "—"
+		if r.GithubRepo != "" {
+			gh = "https://github.com/" + mdInline(r.GithubRepo)
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+			mdInline(r.ID),
+			mdOrDash(r.Title),
+			mdInline(r.State),
+			pct,
+			mdOrDash(r.SourceSession),
+			mdOrDash(r.ModelHint),
+			created,
+			lastEv,
+			mdInline(r.Link),
+			gh,
+		)
+	}
+	return b.String()
+}
+
+func renderDetailMarkdown(d panelDetailData) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n\n", mdOrDash(d.Row.Title))
+	fmt.Fprintf(&b, "- **ID:** `%s`\n", mdInline(d.Row.ID))
+	if d.Row.Pct >= 0 {
+		fmt.Fprintf(&b, "- **State:** %s (%d%%)\n", mdInline(d.Row.State), d.Row.Pct)
+	} else {
+		fmt.Fprintf(&b, "- **State:** %s\n", mdInline(d.Row.State))
+	}
+	created := mdInline(d.Row.CreatedRel)
+	if d.Row.CreatedUTC != "" && d.Row.CreatedUTC != d.Row.CreatedRel {
+		created += " (" + mdInline(d.Row.CreatedUTC) + ")"
+	}
+	fmt.Fprintf(&b, "- **Created:** %s\n", created)
+	fmt.Fprintf(&b, "- **Task link:** %s\n", mdInline(d.Row.Link))
+	if d.Row.GithubRepo != "" {
+		fmt.Fprintf(&b, "- **GitHub:** https://github.com/%s\n", mdInline(d.Row.GithubRepo))
+	}
+	if d.Row.Description != "" {
+		fmt.Fprintf(&b, "- **Description:** %s\n", mdInline(d.Row.Description))
+	}
+
+	b.WriteString("\n## Meta\n\n")
+	if len(d.Meta) == 0 {
+		b.WriteString("_none_\n")
+	} else {
+		keys := make([]string, 0, len(d.Meta))
+		for k := range d.Meta {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteString("| key | value |\n| --- | --- |\n")
+		for _, k := range keys {
+			fmt.Fprintf(&b, "| `%s` | %s |\n", mdInline(k), mdOrDash(d.Meta[k]))
+		}
+	}
+
+	b.WriteString("\n## Drafts\n\n")
+	if len(d.Drafts) == 0 {
+		b.WriteString("_none yet_\n")
+	} else {
+		b.WriteString("| who | files changed | url |\n| --- | --- | --- |\n")
+		for _, dr := range d.Drafts {
+			fmt.Fprintf(&b, "| %s | %d | %s |\n", mdInline(dr.Who), dr.Count, mdInline(publicURL+dr.URL))
+		}
+	}
+
+	b.WriteString("\n## Posted diffs (")
+	b.WriteString(strconv.Itoa(len(d.Diffs)))
+	b.WriteString(")\n\n")
+	if len(d.Diffs) == 0 {
+		b.WriteString("_none yet_\n")
+	} else {
+		for _, name := range d.Diffs {
+			fmt.Fprintf(&b, "- `%s`: %s/t/%s/%s/diff/%s\n",
+				mdInline(name), mdInline(publicURL), mdInline(d.Row.ID), mdInline(d.Token), url.PathEscape(name))
+		}
+	}
+
+	b.WriteString("\n## Events (newest first)\n\n")
+	if len(d.Events) == 0 {
+		b.WriteString("_no events yet_\n")
+	} else {
+		b.WriteString("| time | state | who | pct | note |\n| --- | --- | --- | --- | --- |\n")
+		for _, ev := range d.Events {
+			pct := "—"
+			if ev.Pct >= 0 {
+				pct = fmt.Sprintf("%d%%", ev.Pct)
+			}
+			ts := mdInline(ev.Rel)
+			if ev.UTC != "" && ev.UTC != ev.Rel {
+				ts += " (" + mdInline(ev.UTC) + ")"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+				ts, mdInline(ev.State), mdOrDash(ev.Who), pct, mdOrDash(ev.Note))
+		}
+	}
+
+	b.WriteString("\n## Prompt\n\n")
+	b.WriteString(mdCodeFence(d.Prompt))
+	return b.String()
 }
 
 // panelStateClass maps a lifecycle state to a badge color class.
@@ -283,78 +864,3 @@ func panelStateClass(state string) string {
 		return "b-dim"
 	}
 }
-
-// Minimal inline CSS matching the look of the pages in main.go; harden()
-// already sends a CSP with style-src 'unsafe-inline' for it.
-const panelCSS = `body{font-family:system-ui,sans-serif;max-width:60em;margin:2em auto;padding:0 1em}
-pre{background:#f4f4f4;padding:.7em;overflow-x:auto;white-space:pre-wrap}
-h1{font-size:1.4em}h2{font-size:1.15em}code{background:#f4f4f4;padding:.1em .3em}
-table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.3em .6em;text-align:left}
-.badge{display:inline-block;padding:0 .5em;border-radius:.7em;font-size:.8em;color:#fff;white-space:nowrap}
-.b-ok{background:#287d28}.b-bad{background:#b03030}.b-run{background:#b58900}.b-dim{background:#787878}`
-
-const panelListTmpl = `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="refresh" content="15">
-<title>tasks — botlink panel</title>
-<style>` + panelCSS + `</style></head><body>
-<h1>botlink tasks</h1>
-<p>{{len .}} tasks, newest first; auto-refreshes every 15 s.</p>
-<table>
-<tr><th>id</th><th>title</th><th>source</th><th>model</th><th>state</th><th>pct</th><th>last event</th><th>github</th><th>task link</th></tr>
-{{range .}}<tr>
-<td><a href="/panel/t/{{.ID}}">{{.ID}}</a></td>
-<td>{{.Title}}</td>
-<td><code>{{.SourceSession}}</code></td>
-<td><code>{{.ModelHint}}</code></td>
-<td><span class="badge {{stateClass .State}}">{{.State}}</span></td>
-<td>{{if ge .Pct 0}}{{.Pct}}%{{else}}&mdash;{{end}}</td>
-<td>{{.LastEvent}}</td>
-<td>{{if .GithubRepo}}<a href="https://github.com/{{.GithubRepo}}">{{.GithubRepo}}</a>{{else}}&mdash;{{end}}</td>
-<td style="word-break:break-all"><a href="{{.Link}}">{{.Link}}</a></td>
-</tr>
-{{end}}</table>
-<p><a href="/help">How botlink works — help</a></p>
-</body></html>`
-
-const panelDetailTmpl = `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="refresh" content="15">
-<title>{{.Row.Title}} — botlink panel</title>
-<style>` + panelCSS + `</style></head><body>
-<h1>{{.Row.Title}}</h1>
-<p><b>Task:</b> <code>{{.Row.ID}}</code> &middot; created {{.Row.Created}} &middot;
-state <span class="badge {{stateClass .Row.State}}">{{.Row.State}}</span>
-{{if ge .Row.Pct 0}}&middot; {{.Row.Pct}}%{{end}}
-{{if .Row.LastEvent}}&middot; last event {{.Row.LastEvent}}{{end}}</p>
-<p>{{.Row.Description}}</p>
-<p><b>Task link (paste this to the model):</b></p>
-<pre>{{.Row.Link}}</pre>
-<p><a href="{{.Row.Link}}">open task page</a>
-{{if .Row.GithubRepo}}&middot; <b>GitHub:</b> <a href="https://github.com/{{.Row.GithubRepo}}">{{.Row.GithubRepo}}</a>{{end}}</p>
-<p><a href="/panel">&larr; all tasks</a></p>
-<h2>Meta</h2>
-<table>
-{{range $k, $v := .Meta}}<tr><td><code>{{$k}}</code></td><td>{{$v}}</td></tr>{{end}}
-</table>
-<h2>Drafts</h2>
-{{if .Drafts}}<table>
-<tr><th>who</th><th>files changed</th><th>draft diff</th></tr>
-{{range .Drafts}}<tr><td>{{.Who}}</td><td>{{.Count}}</td><td><a href="{{.URL}}">GET {{.URL}}</a></td></tr>{{end}}
-</table>{{else}}<p><em>none yet</em></p>{{end}}
-<h2>Posted diffs ({{len .Diffs}})</h2>
-{{if .Diffs}}{{range .Diffs}}<a href="/t/{{$.Row.ID}}/{{$.Token}}/diff/{{.}}">{{.}}</a><br>
-{{end}}{{else}}<p><em>none yet</em></p>{{end}}
-<h2>Events (newest first)</h2>
-<table>
-<tr><th>time (UTC)</th><th>state</th><th>who</th><th>pct</th><th>note</th></tr>
-{{range .Events}}<tr><td>{{.TS}}</td><td><span class="badge {{stateClass .State}}">{{.State}}</span></td>
-<td>{{.Who}}</td><td>{{if ge .Pct 0}}{{.Pct}}{{else}}&mdash;{{end}}</td><td>{{.Note}}</td></tr>
-{{end}}</table>
-<h2>Prompt</h2>
-<pre>{{.Prompt}}</pre>
-</body></html>`
-
-var panelListPage = template.Must(template.New("panelList").
-	Funcs(template.FuncMap{"stateClass": panelStateClass}).Parse(panelListTmpl))
-
-var panelDetailPage = template.Must(template.New("panelDetail").
-	Funcs(template.FuncMap{"stateClass": panelStateClass}).Parse(panelDetailTmpl))

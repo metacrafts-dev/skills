@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>tasks — botlink panel</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <h1>botlink tasks</h1>
+    <nav class="top-links">
+      <a class="link-btn" href="?sort={{.Sort}}&amp;order={{.Order}}&amp;format=md">Markdown</a>
+      <a class="link-btn" href="/help">Help</a>
+    </nav>
+  </header>
+
+  <section class="totals" aria-label="Task totals">
+    <span class="stat-pill"><strong>{{.Total}}</strong> total</span>
+    {{range .Counts}}<span class="stat-pill{{if eq .Count 0}} stat-zero{{end}}"><span class="dot {{.Class}}"></span><strong>{{.Count}}</strong> {{.State}}</span>
+    {{end}}
+  </section>
+
+  <section class="controls" aria-label="List controls">
+    <label class="check-hit">
+      <input type="checkbox" id="select-all">
+      <span>Select all</span>
+    </label>
+    <div class="sort-group">
+      <span class="sort-label">Sort</span>
+      <a class="pill{{if eq .Sort "created"}} active{{end}}" href="?sort=created&amp;order={{.Order}}">Created</a>
+      <a class="pill{{if eq .Sort "status"}} active{{end}}" href="?sort=status&amp;order={{.Order}}">Status</a>
+      <span class="sort-label">Order</span>
+      <a class="pill{{if eq .Order "desc"}} active{{end}}" href="?sort={{.Sort}}&amp;order=desc">Desc</a>
+      <a class="pill{{if eq .Order "asc"}} active{{end}}" href="?sort={{.Sort}}&amp;order=asc">Asc</a>
+    </div>
+  </section>
+
+  <div id="delete-errors" class="alert" role="alert" hidden>
+    <div class="alert-head">
+      <span id="delete-errors-title">Some tasks could not be deleted</span>
+      <button type="button" class="btn" id="dismiss-errors">Dismiss</button>
+    </div>
+    <ul id="delete-errors-list"></ul>
+  </div>
+
+  {{if .Rows}}
+  <div class="task-list" id="task-list">
+    <div class="list-head" aria-hidden="true">
+      <span></span>
+      <span>Task</span>
+      <span>State</span>
+      <span>Source / Model</span>
+      <span>Last event</span>
+      <span>Links</span>
+    </div>
+    {{range .Rows}}
+    <article class="task-card" data-id="{{.ID}}">
+      <div class="cell-check">
+        <label class="check-hit" aria-label="Select {{.ID}}">
+          <input type="checkbox" class="row-check" value="{{.ID}}" data-link="{{.Link}}">
+        </label>
+      </div>
+      <div class="cell-main">
+        <a href="/panel/t/{{.ID}}" class="task-title">{{.Title}}</a>
+        <div class="subline">
+          <code>{{.ID}}</code>
+          <span title="{{.CreatedUTC}}">{{.CreatedRel}}</span>
+        </div>
+      </div>
+      <div class="cell-state">
+        <span class="badge {{stateClass .State}}">{{.State}}</span>
+        {{if ge .Pct 0}}
+        <div class="prog-row">
+          <progress class="pbar" value="{{.Pct}}" max="100"></progress>
+          <span class="pct">{{.Pct}}%</span>
+        </div>
+        {{end}}
+      </div>
+      <div class="cell-meta">
+        <span><span class="muted">src:</span> {{if .SourceSession}}<code>{{.SourceSession}}</code>{{else}}&mdash;{{end}}</span>
+        <span><span class="muted">model:</span> {{if .ModelHint}}<code>{{.ModelHint}}</code>{{else}}&mdash;{{end}}</span>
+      </div>
+      <div class="cell-event">
+        {{if .LastEvent}}
+        <div class="ev-line">
+          <span title="{{.LastEventUTC}}">{{.LastEventRel}}</span>
+          {{if .LastEventState}}<span class="badge {{stateClass .LastEventState}}">{{.LastEventState}}</span>{{end}}
+          {{if .LastEventWho}}<strong>{{.LastEventWho}}</strong>{{end}}
+        </div>
+        {{if .LastEventShort}}<div class="ev-note">{{.LastEventShort}}</div>{{end}}
+        {{else}}
+        <span class="muted">&mdash;</span>
+        {{end}}
+      </div>
+      <div class="cell-links">
+        <div class="link-item">
+          <a href="{{.Link}}" class="short-link" title="{{.Link}}">{{.ShortLink}}</a>
+          <button type="button" class="btn copy-btn" data-copy="{{.Link}}">Copy</button>
+        </div>
+        {{if .GithubRepo}}
+        <div class="link-item">
+          <a href="https://github.com/{{.GithubRepo}}" class="short-link" title="https://github.com/{{.GithubRepo}}">{{.ShortGithub}}</a>
+          <button type="button" class="btn copy-btn" data-copy="https://github.com/{{.GithubRepo}}">Copy</button>
+        </div>
+        {{end}}
+      </div>
+    </article>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="empty-state">No tasks yet.</div>
+  {{end}}
+
+  <div id="bulk-bar" class="bulk-bar" hidden>
+    <strong id="bulk-count">0 selected</strong>
+    <div class="bulk-actions">
+      <button type="button" class="btn btn-primary" id="bulk-copy">Copy links</button>
+      <button type="button" class="btn btn-danger" id="bulk-delete">Delete</button>
+      <button type="button" class="btn" id="bulk-clear">Clear</button>
+    </div>
+  </div>
+</div>
+
+<script nonce="{{.Nonce}}">
+(function () {
+  var ERR_KEY = "botlink_panel_delete_errors";
+  var selectAll = document.getElementById("select-all");
+  var checks = Array.prototype.slice.call(document.querySelectorAll(".row-check"));
+  var bulkBar = document.getElementById("bulk-bar");
+  var bulkCount = document.getElementById("bulk-count");
+  var bulkCopy = document.getElementById("bulk-copy");
+  var bulkDelete = document.getElementById("bulk-delete");
+  var bulkClear = document.getElementById("bulk-clear");
+  var errBox = document.getElementById("delete-errors");
+  var errList = document.getElementById("delete-errors-list");
+  var dismissBtn = document.getElementById("dismiss-errors");
+
+  function copyFallback(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  function flashLabel(btn, msg) {
+    if (!btn) return;
+    var orig = btn.getAttribute("data-orig") || btn.textContent;
+    btn.setAttribute("data-orig", orig);
+    btn.textContent = msg;
+    setTimeout(function () { btn.textContent = orig; }, 1400);
+  }
+
+  function copyText(text, btn) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        flashLabel(btn, "Copied");
+      }, function () {
+        copyFallback(text);
+        flashLabel(btn, "Copied");
+      });
+      return;
+    }
+    copyFallback(text);
+    flashLabel(btn, "Copied");
+  }
+
+  function getSelected() {
+    return checks.filter(function (c) { return c.checked; });
+  }
+
+  function syncSelectionUI() {
+    var sel = getSelected();
+    var n = sel.length;
+    checks.forEach(function (c) {
+      var card = c.closest(".task-card");
+      if (card) card.classList.toggle("selected", c.checked);
+    });
+    if (selectAll) {
+      selectAll.checked = checks.length > 0 && n === checks.length;
+      selectAll.indeterminate = n > 0 && n < checks.length;
+    }
+    if (bulkBar && bulkCount) {
+      bulkBar.hidden = n === 0;
+      bulkCount.textContent = n + " selected";
+    }
+  }
+
+  function renderFailures(failures) {
+    if (!errBox || !errList || !failures || !failures.length) return;
+    while (errList.firstChild) errList.removeChild(errList.firstChild);
+    failures.forEach(function (f) {
+      var li = document.createElement("li");
+      var code = document.createElement("code");
+      code.textContent = f.id || "(unknown)";
+      li.appendChild(code);
+      li.appendChild(document.createTextNode(": " + (f.error || "delete failed")));
+      errList.appendChild(li);
+    });
+    errBox.hidden = false;
+  }
+
+  try {
+    var stored = sessionStorage.getItem(ERR_KEY);
+    if (stored) {
+      sessionStorage.removeItem(ERR_KEY);
+      renderFailures(JSON.parse(stored));
+    }
+  } catch (e) {}
+
+  if (dismissBtn && errBox) {
+    dismissBtn.addEventListener("click", function () { errBox.hidden = true; });
+  }
+
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest(".copy-btn") : null;
+    if (btn) {
+      var txt = btn.getAttribute("data-copy") || "";
+      if (txt) copyText(txt, btn);
+    }
+  });
+
+  if (selectAll) {
+    selectAll.addEventListener("change", function () {
+      var checked = selectAll.checked;
+      checks.forEach(function (c) { c.checked = checked; });
+      syncSelectionUI();
+    });
+  }
+
+  checks.forEach(function (c) {
+    c.addEventListener("change", syncSelectionUI);
+  });
+
+  if (bulkClear) {
+    bulkClear.addEventListener("click", function () {
+      checks.forEach(function (c) { c.checked = false; });
+      syncSelectionUI();
+    });
+  }
+
+  if (bulkCopy) {
+    bulkCopy.addEventListener("click", function () {
+      var links = getSelected().map(function (c) {
+        return c.getAttribute("data-link") || "";
+      }).filter(Boolean);
+      if (links.length) copyText(links.join("\n"), bulkCopy);
+    });
+  }
+
+  if (bulkDelete) {
+    bulkDelete.addEventListener("click", function () {
+      var sel = getSelected();
+      if (!sel.length) return;
+      var msg = sel.length === 1
+        ? "Delete 1 selected task? This removes the task and its GitHub repo if present."
+        : "Delete " + sel.length + " selected tasks? This removes them and their GitHub repos if present.";
+      if (!window.confirm(msg)) return;
+
+      var ids = sel.map(function (c) { return c.value; });
+      bulkDelete.disabled = true;
+      fetch("/panel/api/delete", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Botlink-Panel": "1"
+        },
+        body: JSON.stringify({ ids: ids })
+      }).then(function (resp) {
+        return resp.json().catch(function () { return {}; }).then(function (data) {
+          if (!resp.ok) {
+            throw new Error(data.error || ("HTTP " + resp.status));
+          }
+          return data;
+        });
+      }).then(function (data) {
+        var failed = Array.isArray(data.failed) ? data.failed : [];
+        if (failed.length) {
+          try {
+            sessionStorage.setItem(ERR_KEY, JSON.stringify(failed));
+            location.reload();
+            return;
+          } catch (e) {
+            var deletedSet = {};
+            (data.deleted || []).forEach(function (id) { deletedSet[id] = true; });
+            checks.forEach(function (c) {
+              if (deletedSet[c.value]) {
+                var card = c.closest(".task-card");
+                if (card && card.parentNode) card.parentNode.removeChild(card);
+              } else {
+                c.checked = false;
+              }
+            });
+            checks = Array.prototype.slice.call(document.querySelectorAll(".row-check"));
+            syncSelectionUI();
+            renderFailures(failed);
+            bulkDelete.disabled = false;
+            return;
+          }
+        }
+        location.reload();
+      }).catch(function (err) {
+        renderFailures([{ id: "request", error: err && err.message ? err.message : "delete failed" }]);
+        bulkDelete.disabled = false;
+      });
+    });
+  }
+
+  syncSelectionUI();
+
+  setInterval(function () {
+    if (document.visibilityState === "visible" && getSelected().length === 0) {
+      location.reload();
+    }
+  }, 15000);
+})();
+</script>
+</body>
+</html>

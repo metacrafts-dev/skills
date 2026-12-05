@@ -77,12 +77,13 @@ apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefi
 - Panel rows and detail pages show the full task link (`BOTLINK_PUBLIC_URL`, default `https://botlink.bitrails.dev`).
 
 ## Admin panel (the gating below applies when the admin key is on)
-- `GET /panel` — HTML list, newest first. Columns: id, title, source_session, model_hint, state, pct, last event time, and a GitHub link if there is a repo.
-- `GET /panel/t/{id}` — detail page: description, meta, the escaped prompt, the events timeline, drafts (who, files changed, link to the draft diff), posted diffs, the task link and the GitHub repo.
-- `GET /panel/api/tasks` — the same data as JSON.
+- `GET /panel` — mobile-first HTML list (or markdown in **bot mode** when `Accept` lacks `text/html`, or via `?format=md|html`; sets `Vary: Accept`). Shows totals per state, server-side sorting (`?sort=created|status&order=asc|desc`, default `created desc`), shortened task/GitHub links with Copy buttons, and multi-select mass actions (**Copy links**, **Delete**).
+- `GET /panel/t/{id}` — detail page (same HTML/markdown bot-mode negotiation): description, meta, collapsible prompt, events timeline (newest first), drafts (who, files changed, link to the draft diff), posted diffs, full task link with Copy button, GitHub repo, and Delete button.
+- `GET /panel/api/tasks` — the same data as JSON (honours `sort` and `order`).
+- `POST /panel/api/delete` — bulk delete (`{"ids":[...]}`, max 200). Requires `adminOK`, `X-Botlink-Panel: 1`, and `Content-Type: application/json` (otherwise 403). Cleans up each task's GitHub repo first (aborting deletion for that task on cleanup error) and returns `200 {"deleted":[...],"failed":[{"id":"...","error":"..."}]}`.
 - Auth: either an `Authorization: Bearer <BOTLINK_ADMIN_TOKEN>` header, or the `botlink_admin` cookie.
-  `GET /panel?key=<token>` checks the key in constant time, then sets the cookie (HttpOnly, Secure, SameSite=Strict, Path=/panel, 30 days) and redirects to `/panel`. An unauthenticated `GET /panel` shows a key form (401) that `POST /panel` (form field `key`) checks the same way; other panel routes without auth get 404.
-- Pages auto-refresh every 15 s (`<meta http-equiv="refresh">`). No JavaScript framework; stdlib `html/template`.
+  `GET /panel?key=<token>` checks the key in constant time, then sets the cookie (HttpOnly, Secure, SameSite=Strict, Path=/panel, 30 days) and redirects to `/panel`. An unauthenticated HTML `GET /panel` shows a key form (401) that `POST /panel` (form field `key`) checks the same way; unauthenticated markdown `GET /panel` returns 401 plain text hinting `Authorization: Bearer <admin key>`; other panel routes without auth get 404.
+- Refresh & CSP: stdlib `html/template` + minimal vanilla JS with a per-response CSP nonce (`connect-src 'self'`). Pages reload every 15 s only while the tab is visible and nothing is selected (or the prompt `<details>` is closed on the detail page).
 
 ## CLI
 - `botlink create` gets new flags `-source <session name>` (required), `-root <dir>` (defaults to `-repo`) and `-model <hint>`.

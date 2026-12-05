@@ -583,24 +583,70 @@ func cmdHarvest(id string) int {
 	return 0
 }
 
-// cmdDelete removes a task locally and from the storage box. The short-lived
-// GitHub repo (if any) is NOT touched: run cleanup for that first.
-func cmdDelete(id string) int {
+// deleteTask removes a task locally and from the storage box. The short-lived
+// GitHub repo (if any) is NOT touched: run cleanupTask for that first.
+func deleteTask(id string) error {
 	if _, err := loadTaskByID(id); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 2
+		return err
 	}
 	if err := os.RemoveAll(filepath.Join(dir, "tasks", id)); err != nil {
-		fmt.Fprintf(os.Stderr, "error: remove local: %v\n", err)
-		return 2
+		return fmt.Errorf("remove local: %w", err)
 	}
 	if rd := remoteDir(id); rd != "" {
 		if err := exec.Command("rclone", "purge", rd).Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: remote purge failed: %v\n", err)
 		}
 	}
+	return nil
+}
+
+// cmdDelete removes a task locally and from the storage box. The short-lived
+// GitHub repo (if any) is NOT touched: run cleanup for that first.
+func cmdDelete(id string) int {
+	if err := deleteTask(id); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
 	fmt.Println("deleted", id)
 	return 0
+}
+
+func firstLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			if len(line) > 160 {
+				return line[:157] + "..."
+			}
+			return line
+		}
+	}
+	return ""
+}
+
+// cleanupTask deletes the short-lived export repo of a task.
+func cleanupTask(t *task) error {
+	if t.GithubRepo == "" {
+		return errors.New("task has no github repo")
+	}
+	// Idempotent: sweep may race or repeat; a repo that is already gone is fine.
+	// gh writes errors to stderr and run() captures stdout only, so match on both.
+	if out, err := run("gh", "repo", "delete", t.GithubRepo, "--yes"); err != nil {
+		full := errText(out, err)
+		if !ghRepoGone(full) {
+			msg := firstLine(full)
+			if msg == "" {
+				msg = err.Error()
+			}
+			return fmt.Errorf("GitHub repo cleanup failed: %s", msg)
+		}
+	}
+	t.GithubRepo = ""
+	if err := saveTask(t); err != nil {
+		return fmt.Errorf("save task.json: %w", err)
+	}
+	syncUp(t.ID, "")
+	return nil
 }
 
 // cmdCleanup deletes the short-lived export repo of a task.
@@ -610,25 +656,10 @@ func cmdCleanup(id string) int {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 2
 	}
-	if t.GithubRepo == "" {
-		fmt.Fprintln(os.Stderr, "error: task has no github repo")
+	if err := cleanupTask(t); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 2
 	}
-	// Idempotent: sweep may race or repeat; a repo that is already gone is fine.
-	// gh writes errors to stderr and run() captures stdout only, so match on both.
-	if out, err := run("gh", "repo", "delete", t.GithubRepo, "--yes"); err != nil {
-		full := errText(out, err)
-		if !ghRepoGone(full) {
-			fmt.Fprintf(os.Stderr, "error: gh repo delete: %v: %s\n", err, full)
-			return 2
-		}
-	}
-	t.GithubRepo = ""
-	if err := saveTask(t); err != nil {
-		fmt.Fprintf(os.Stderr, "error: save task.json: %v\n", err)
-		return 2
-	}
-	syncUp(t.ID, "")
 	fmt.Println("deleted", id)
 	return 0
 }
@@ -824,7 +855,8 @@ through the storage box.</p>
 <tr><td><code>GET /health</code></td><td>liveness, no token</td></tr>
 <tr><td><code>GET /help</code></td><td>this page, no token</td></tr>
 <tr><td><code>GET /</code></td><td>task index (admin key, if on)</td></tr>
-<tr><td><code>GET /panel</code></td><td>task panel with full task links (admin key, if on)</td></tr>
+<tr><td><code>GET /panel</code></td><td>task panel with full task links, sorting, and mass copy/delete (admin key, if on); bot mode returns markdown when <code>Accept</code> lacks <code>text/html</code> or <code>?format=md</code></td></tr>
+<tr><td><code>POST /panel/api/delete</code></td><td>bulk delete selected tasks (admin key, if on; requires <code>X-Botlink-Panel: 1</code>)</td></tr>
 </table>
 <p>A wrong or missing task token always answers 404. Responses are never cacheable.</p>
 </body></html>`
@@ -1059,6 +1091,7 @@ func cmdServe() error {
 	mux.HandleFunc("POST /panel", panelLoginPost)
 	mux.HandleFunc("GET /panel/t/{id}", panelTask)
 	mux.HandleFunc("GET /panel/api/tasks", panelAPITasks)
+	mux.HandleFunc("POST /panel/api/delete", panelAPIDelete)
 	mux.HandleFunc("GET /robots.txt", robots)
 	mux.HandleFunc("GET /t/{id}/{token}", taskPage)
 	// trailing-slash form only: with a plain "/..." subtree pattern any

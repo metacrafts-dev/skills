@@ -119,10 +119,12 @@ curl -sf "$B/wait?timeout=60" \
   | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['state']=='completed' and d['pct']==100,d" \
   || fail "wait after completed not 200-now"
 
-echo "== panel: admin gate, key login, cookie, api, detail"
+echo "== panel: admin gate, key login, cookie, api, detail, bot mode"
 PB="http://127.0.0.1:$PORT/panel"
 curl -s "$PB" | grep -q "$ID" && fail "panel list leaks without auth"
-[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB")" = 401 ] || fail "panel without auth not 401 login form"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB")" = 401 ] || fail "panel without auth not 401"
+curl -s "$PB" | grep -q 'Authorization: Bearer' || fail "panel md unauth missing Bearer hint"
+curl -s -H "Accept: text/html" "$PB" | grep -q 'name="key"' || fail "panel html unauth missing login form"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$PB?key=wrong")" = 401 ] || fail "panel wrong key not 401"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -d key=wrong "$PB")" = 401 ] || fail "panel POST wrong key not 401"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -d "key=$ADMIN" "$PB")" = 303 ] || fail "panel POST right key not 303"
@@ -132,9 +134,13 @@ R=$(curl -s -D - -o /dev/null "$PB?key=$ADMIN")
 echo "$R" | head -1 | grep -q ' 303 ' || fail "panel?key not 303: $(head -1 <<<"$R")"
 CK=$(echo "$R" | grep -i '^set-cookie: botlink_admin=' | head -1 | cut -d' ' -f2 | cut -d';' -f1)
 [ -n "$CK" ] || fail "panel?key set no cookie"
-curl -s -H "Cookie: $CK" "$PB" | grep -q "$ID" || fail "panel cookie auth failed"
-curl -sf -H "Cookie: $CK" "$PB/api/tasks" | grep -q "$ID" || fail "panel api missing id"
-curl -sf -H "Cookie: $CK" "$PB/t/$ID" | grep -q "$ID" || fail "panel detail wrong"
+curl -s -H "Cookie: $CK" "$PB" | grep -q '^# botlink tasks' || fail "panel bot mode markdown missing heading"
+curl -s -H "Cookie: $CK" -H "Accept: text/html" "$PB" | grep -q 'Select all' || fail "panel cookie html auth failed"
+curl -sf -H "Cookie: $CK" "$PB/api/tasks?sort=status&order=desc" | grep -q "$ID" || fail "panel api missing id"
+curl -sf -H "Cookie: $CK" "$PB/t/$ID" | grep -q '## Prompt' || fail "panel detail bot mode wrong"
+curl -sf -H "Cookie: $CK" -H "Accept: text/html" "$PB/t/$ID" | grep -q "$ID" || fail "panel detail html wrong"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $CK" -H "Content-Type: application/json" -X POST "$PB/api/delete" -d '{"ids":["nope"]}')" = 403 ] || fail "panel delete without X-Botlink-Panel not 403"
+curl -sf -H "Cookie: $CK" -H "Content-Type: application/json" -H "X-Botlink-Panel: 1" -X POST "$PB/api/delete" -d '{"ids":["../bad"]}' | grep -q '"failed"' || fail "panel delete bad id missing failed"
 curl -sf "$B/" | grep -q 'edits' || fail "task page missing edits flow"
 
 # the exact base archive and other task files must never be reachable
@@ -185,3 +191,10 @@ C=$(curl -s -o "$WORK/g" -w '%{http_code}' -X POST -H 'Content-Type: text/plain'
 grep -q . "$WORK/g" || fail "422 without error text"
 N4=$(curl -sf "$B/diffs" | python3 -c "import json,sys;print(len(json.load(sys.stdin)))")
 [ "$N4" = 4 ] || fail "garbage patch was stored: diffs count $N4"
+
+# panel delete route removes a local task and returns it under deleted
+curl -sf -H "Cookie: $CK" -H "Content-Type: application/json" -H "X-Botlink-Panel: 1" \
+  -X POST "$PB/api/delete" -d "{\"ids\":[\"$ID\"]}" \
+  | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['deleted']==['$ID'] and d['failed']==[],d" \
+  || fail "panel delete task failed"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: $CK" "$PB/t/$ID")" = 404 ] || fail "deleted task still reachable"

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Row.Title}} — botlink panel</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <a class="back-link" href="/panel">&larr; All tasks</a>
+    <nav class="top-links">
+      <a class="link-btn" href="?format=md">Markdown</a>
+      <a class="link-btn" href="/help">Help</a>
+    </nav>
+  </header>
+
+  <div id="delete-errors" class="alert" role="alert" hidden>
+    <div class="alert-head">
+      <span id="delete-error-msg">Delete failed</span>
+      <button type="button" class="btn" id="dismiss-errors">Dismiss</button>
+    </div>
+  </div>
+
+  <section class="card">
+    <h1>{{.Row.Title}}</h1>
+    <div class="detail-meta-bar">
+      <code>{{.Row.ID}}</code>
+      <span title="{{.Row.CreatedUTC}}">Created {{.Row.CreatedRel}}</span>
+      <span class="badge {{stateClass .Row.State}}">{{.Row.State}}</span>
+      {{if ge .Row.Pct 0}}
+      <span class="prog-row">
+        <progress class="pbar" value="{{.Row.Pct}}" max="100"></progress>
+        <span class="pct">{{.Row.Pct}}%</span>
+      </span>
+      {{end}}
+      {{if .Row.LastEvent}}<span title="{{.Row.LastEventUTC}}">Last event {{.Row.LastEventRel}}</span>{{end}}
+    </div>
+    {{if .Row.Description}}<p>{{.Row.Description}}</p>{{end}}
+
+    <div class="full-link-box">
+      <span class="full-link-url">{{.Row.Link}}</span>
+      <button type="button" class="btn btn-primary copy-btn" data-copy="{{.Row.Link}}">Copy link</button>
+    </div>
+
+    <div class="detail-actions">
+      <a class="btn" href="{{.Row.Link}}">Open task page</a>
+      {{if .Row.GithubRepo}}
+      <a class="btn" href="https://github.com/{{.Row.GithubRepo}}">GitHub: {{.Row.ShortGithub}}</a>
+      <button type="button" class="btn copy-btn" data-copy="https://github.com/{{.Row.GithubRepo}}">Copy GitHub</button>
+      {{end}}
+      <button type="button" class="btn btn-danger" id="delete-btn" data-id="{{.Row.ID}}">Delete task</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Meta</h2>
+    {{if .Meta}}
+    <div class="kv-list">
+      {{range $k, $v := .Meta}}
+      <div class="kv-row">
+        <div class="kv-key"><code>{{$k}}</code></div>
+        <div class="kv-val">{{if $v}}{{$v}}{{else}}<span class="muted">&mdash;</span>{{end}}</div>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <p class="muted"><em>none</em></p>
+    {{end}}
+  </section>
+
+  <section class="card">
+    <h2>Drafts</h2>
+    {{if .Drafts}}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Who</th><th>Files changed</th><th>Draft diff</th></tr></thead>
+        <tbody>
+        {{range .Drafts}}
+        <tr>
+          <td>{{.Who}}</td>
+          <td>{{.Count}}</td>
+          <td><a href="{{.URL}}">GET draft</a></td>
+        </tr>
+        {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <p class="muted"><em>none yet</em></p>
+    {{end}}
+  </section>
+
+  <section class="card">
+    <h2>Posted diffs ({{len .Diffs}})</h2>
+    {{if .Diffs}}
+    <div class="kv-list">
+      {{range .Diffs}}
+      <div class="kv-row">
+        <a href="/t/{{$.Row.ID}}/{{$.Token}}/diff/{{.}}">{{.}}</a>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <p class="muted"><em>none yet</em></p>
+    {{end}}
+  </section>
+
+  <section class="card">
+    <h2>Events (newest first)</h2>
+    {{if .Events}}
+    <div class="timeline">
+      {{range .Events}}
+      <div class="tl-item">
+        <div class="tl-head">
+          <strong title="{{.UTC}}">{{.Rel}}</strong>
+          {{if ne .Rel .UTC}}<span class="muted">({{.UTC}})</span>{{end}}
+          <span class="badge {{stateClass .State}}">{{.State}}</span>
+          {{if .Who}}<span>by <strong>{{.Who}}</strong></span>{{end}}
+          {{if ge .Pct 0}}<span class="pct">{{.Pct}}%</span>{{end}}
+        </div>
+        {{if .Note}}<div class="tl-note">{{.Note}}</div>{{end}}
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <p class="muted"><em>no events yet</em></p>
+    {{end}}
+  </section>
+
+  <details id="prompt-details" class="prompt-box">
+    <summary>Prompt ({{.PromptLines}} lines)</summary>
+    <pre>{{.Prompt}}</pre>
+  </details>
+</div>
+
+<script nonce="{{.Nonce}}">
+(function () {
+  var promptDetails = document.getElementById("prompt-details");
+  var deleteBtn = document.getElementById("delete-btn");
+  var errBox = document.getElementById("delete-errors");
+  var errMsg = document.getElementById("delete-error-msg");
+  var dismissBtn = document.getElementById("dismiss-errors");
+
+  function copyFallback(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+  }
+
+  function flashLabel(btn, msg) {
+    if (!btn) return;
+    var orig = btn.getAttribute("data-orig") || btn.textContent;
+    btn.setAttribute("data-orig", orig);
+    btn.textContent = msg;
+    setTimeout(function () { btn.textContent = orig; }, 1400);
+  }
+
+  function copyText(text, btn) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        flashLabel(btn, "Copied");
+      }, function () {
+        copyFallback(text);
+        flashLabel(btn, "Copied");
+      });
+      return;
+    }
+    copyFallback(text);
+    flashLabel(btn, "Copied");
+  }
+
+  function showError(msg) {
+    if (errMsg && errBox) {
+      errMsg.textContent = msg;
+      errBox.hidden = false;
+    }
+  }
+
+  if (dismissBtn && errBox) {
+    dismissBtn.addEventListener("click", function () { errBox.hidden = true; });
+  }
+
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target && ev.target.closest ? ev.target.closest(".copy-btn") : null;
+    if (btn) {
+      var txt = btn.getAttribute("data-copy") || "";
+      if (txt) copyText(txt, btn);
+    }
+  });
+
+  if (deleteBtn) {
+    deleteBtn.addEventListener("click", function () {
+      var id = deleteBtn.getAttribute("data-id") || "";
+      if (!id) return;
+      if (!window.confirm("Delete task " + id + "? This removes the task and its GitHub repo if present.")) return;
+      deleteBtn.disabled = true;
+      fetch("/panel/api/delete", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Botlink-Panel": "1"
+        },
+        body: JSON.stringify({ ids: [id] })
+      }).then(function (resp) {
+        return resp.json().catch(function () { return {}; }).then(function (data) {
+          if (!resp.ok) {
+            throw new Error(data.error || ("HTTP " + resp.status));
+          }
+          return data;
+        });
+      }).then(function (data) {
+        if (Array.isArray(data.failed) && data.failed.length) {
+          showError(data.failed[0].error || "Delete failed");
+          deleteBtn.disabled = false;
+          return;
+        }
+        location.href = "/panel";
+      }).catch(function (err) {
+        showError(err && err.message ? err.message : "Delete failed");
+        deleteBtn.disabled = false;
+      });
+    });
+  }
+
+  setInterval(function () {
+    var readingPrompt = promptDetails && promptDetails.open;
+    if (document.visibilityState === "visible" && !readingPrompt) {
+      location.reload();
+    }
+  }, 15000);
+})();
+</script>
+</body>
+</html>
