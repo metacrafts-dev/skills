@@ -668,6 +668,8 @@ const pageTmpl = `<!doctype html><html><head><meta charset="utf-8"><title>__TITL
 <style>body{font-family:system-ui,sans-serif;max-width:60em;margin:2em auto;padding:0 1em}
 pre{background:#f4f4f4;padding:.7em;overflow-x:auto;white-space:pre-wrap}
 h1{font-size:1.4em} code{background:#f4f4f4;padding:.1em .3em}</style></head><body>
+<p style="background:#eef;padding:.7em"><b>Model view.</b> This page's address is the task's <b>model link</b>:
+everything needed is here.__GITHUB__</p>
 <h1>__TITLE__</h1>
 <p><b>Task:</b> <code>__ID__</code> &middot; <b>Repo:</b> <code>__REPO__</code> &middot;
 <b>Base commit:</b> <code>__SHA__</code> &middot; created __CREATED__</p>
@@ -820,11 +822,11 @@ Your diff is reviewed and merged by the repository owners. Diffs must stay under
 <h2>Running Neon (MCP) and Spark (HTTP)</h2>
 <ol>
 <li>A harness creates the task (MCP <code>create_task</code>, or <code>botlink create</code>).</li>
-<li>Open <a href="/panel">/panel</a>, click the task and copy the full <b>Task link</b>
-(<code>https://&lt;host&gt;/t/&lt;task-id&gt;/&lt;token&gt;/</code>). A <code>/panel/t/...</code> address is not a task link.</li>
-<li><b>Neon</b>: add the MCP server <code>https://&lt;host&gt;/mcp</code> once, then paste the task link into the chat.
+<li>Open <a href="/panel">/panel</a>, click the task and copy the full <b>Model link</b>
+(<code>https://&lt;host&gt;/t/&lt;task-id&gt;/&lt;token&gt;/</code>). A <code>/panel/t/...</code> address is not a model link.</li>
+<li><b>Neon</b>: add the MCP server <code>https://&lt;host&gt;/mcp</code> once, then paste the model link into the chat.
 Reply <code>continue</code> after each round.</li>
-<li><b>Spark</b>: no MCP. Paste the task link and tell it to follow the page; it uses the HTTP routes above.</li>
+<li><b>Spark</b>: no MCP. Paste the model link and tell it to follow the page; it uses the HTTP routes above.</li>
 <li>Running both: simplest is one task per model. On a shared task give each its own <code>who</code> name
 (drafts and diffs stay separate), but the task state follows the latest report, so the harness
 <code>wait</code> returns when the first one finishes.</li>
@@ -841,7 +843,7 @@ Reply <code>continue</code> after each round.</li>
 sudo botlink-keys enable access|admin|both
 sudo botlink-keys disable access|admin|both
 sudo botlink-keys show        # print the keys</pre>
-<p>Task links work with either setting: the token in the link is their credential.</p>
+<p>Model links work with either setting: the token in the link is their credential.</p>
 
 <h2>Creating a task (server side)</h2>
 <pre>botlink create -title "readable title" -desc "readable description" \
@@ -855,7 +857,7 @@ through the storage box.</p>
 <tr><td><code>GET /health</code></td><td>liveness, no token</td></tr>
 <tr><td><code>GET /help</code></td><td>this page, no token</td></tr>
 <tr><td><code>GET /</code></td><td>task index (admin key, if on)</td></tr>
-<tr><td><code>GET /panel</code></td><td>task panel with full task links, sorting, and mass copy/delete (admin key, if on); bot mode returns markdown when <code>Accept</code> lacks <code>text/html</code> or <code>?format=md</code></td></tr>
+<tr><td><code>GET /panel</code></td><td>task panel with full model links, sorting, and mass copy/delete (admin key, if on); bot mode returns markdown when <code>Accept</code> lacks <code>text/html</code> or <code>?format=md</code></td></tr>
 <tr><td><code>POST /panel/api/delete</code></td><td>bulk delete selected tasks (admin key, if on; requires <code>X-Botlink-Panel: 1</code>)</td></tr>
 </table>
 <p>A wrong or missing task token always answers 404. Responses are never cacheable.</p>
@@ -922,8 +924,14 @@ func taskPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	gh := ""
+	if t.GithubRepo != "" {
+		u := "https://github.com/" + html.EscapeString(t.GithubRepo)
+		gh = ` The same code is also on GitHub (optional): <a href="` + u + `">` + u + `</a>`
+	}
 	page := fill(pageTmpl, map[string]string{
-		"__TITLE__": html.EscapeString(t.Title), "__ID__": html.EscapeString(t.ID),
+		"__GITHUB__": gh,
+		"__TITLE__":  html.EscapeString(t.Title), "__ID__": html.EscapeString(t.ID),
 		"__TOKEN__": t.Token, "__REPO__": html.EscapeString(t.Repo),
 		"__SHA__": html.EscapeString(t.BaseSHA), "__CREATED__": html.EscapeString(t.Created),
 		"__DESC__":   html.EscapeString(t.Description),

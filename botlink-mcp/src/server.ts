@@ -436,7 +436,7 @@ function createMrtServer(): McpServer {
     {
       title: "List Botlink Tasks",
       description:
-        "Pulls tasks (including ones created on other hosts) and lists them with totals, state, progress, source, model, last event time, full task link (pass it to get_task) and GitHub repo. Filter by state, source or model. Needs admin_token only when the admin key is enabled.",
+        "Pulls tasks (including ones created on other hosts) and lists them with totals, state, progress, source, model, last event time, the model link (pass it to get_task) and the optional GitHub code repo. Filter by state, source or model. Needs admin_token only when the admin key is enabled.",
       inputSchema: {
         state: z.enum(["created", "delivered", "started", "progress", "completed", "failed", "picked_up"]).optional(),
         source: z.string().optional().describe("substring of the source session name"),
@@ -466,7 +466,7 @@ function createMrtServer(): McpServer {
             `- ${one(t.title)} [${t.state}${Number(t.pct) >= 0 ? ` ${t.pct}%` : ""}]`,
             `  id: ${t.id} | source: ${one(t.source_session)} | model: ${one(t.model_hint)}`,
             `  created: ${one(t.created)} | last event: ${one(t.last_event)}`,
-            `  link: ${t.link}`,
+            `  model link: ${t.link}`,
             ...(t.github_repo ? [`  github: https://github.com/${t.github_repo}`] : []),
           ].join("\n")
         );

@@ -771,3 +771,6 @@ details.prompt-box[open] summary::after {
     width: 4.5rem;
   }
 }
+
+.link-label { font-size: .75rem; font-weight: 600; margin-top: .35rem; }
+.legend { margin: 0 0 .75rem; }

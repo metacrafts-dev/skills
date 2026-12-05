@@ -744,7 +744,7 @@ func renderListMarkdown(rows []panelRow, counts []panelStateCount, sortBy, order
 		b.WriteString("_No tasks._\n")
 		return b.String()
 	}
-	b.WriteString("| id | title | state | pct | source | model | created | last event | task link | github |\n")
+	b.WriteString("| id | title | state | pct | source | model | created | last event | model link | github code (optional) |\n")
 	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, r := range rows {
 		pct := "—"
@@ -806,7 +806,7 @@ func renderDetailMarkdown(d panelDetailData) string {
 		created += " (" + mdInline(d.Row.CreatedUTC) + ")"
 	}
 	fmt.Fprintf(&b, "- **Created:** %s\n", created)
-	fmt.Fprintf(&b, "- **Task link:** %s\n", mdInline(d.Row.Link))
+	fmt.Fprintf(&b, "- **Model link:** %s\n", mdInline(d.Row.Link))
 	if d.Row.GithubRepo != "" {
 		fmt.Fprintf(&b, "- **GitHub:** https://github.com/%s\n", mdInline(d.Row.GithubRepo))
 	}

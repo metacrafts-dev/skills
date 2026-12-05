@@ -16,6 +16,9 @@
     </nav>
   </header>
 
+  <p class="legend muted">Click a title for its details. <strong>Model link</strong>: paste this into the model (Neon or Spark).
+  <strong>GitHub code</strong>: an optional copy of the same task's code, only for a model's GitHub import.</p>
+
   <section class="totals" aria-label="Task totals">
     <span class="stat-pill"><strong>{{.Total}}</strong> total</span>
     {{range .Counts}}<span class="stat-pill{{if eq .Count 0}} stat-zero{{end}}"><span class="dot {{.Class}}"></span><strong>{{.Count}}</strong> {{.State}}</span>
@@ -53,7 +56,7 @@
       <span>State</span>
       <span>Source / Model</span>
       <span>Last event</span>
-      <span>Links</span>
+      <span>Give to the model</span>
     </div>
     {{range .Rows}}
     <article class="task-card" data-id="{{.ID}}">
@@ -95,11 +98,13 @@
         {{end}}
       </div>
       <div class="cell-links">
+        <div class="link-label">Model link</div>
         <div class="link-item">
           <a href="{{.Link}}" class="short-link" title="{{.Link}}">{{.ShortLink}}</a>
-          <button type="button" class="btn copy-btn" data-copy="{{.Link}}">Copy</button>
+          <button type="button" class="btn btn-primary copy-btn" data-copy="{{.Link}}">Copy</button>
         </div>
         {{if .GithubRepo}}
+        <div class="link-label">GitHub code <span class="muted">(optional)</span></div>
         <div class="link-item">
           <a href="https://github.com/{{.GithubRepo}}" class="short-link" title="https://github.com/{{.GithubRepo}}">{{.ShortGithub}}</a>
           <button type="button" class="btn copy-btn" data-copy="https://github.com/{{.GithubRepo}}">Copy</button>
@@ -116,7 +121,7 @@
   <div id="bulk-bar" class="bulk-bar" hidden>
     <strong id="bulk-count">0 selected</strong>
     <div class="bulk-actions">
-      <button type="button" class="btn btn-primary" id="bulk-copy">Copy links</button>
+      <button type="button" class="btn btn-primary" id="bulk-copy">Copy model links</button>
       <button type="button" class="btn btn-danger" id="bulk-delete">Delete</button>
       <button type="button" class="btn" id="bulk-clear">Clear</button>
     </div>

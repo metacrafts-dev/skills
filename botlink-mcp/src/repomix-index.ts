@@ -61,7 +61,7 @@ export function taskPathFromUrl(rawUrl: string): string {
   const m = parsed.pathname.match(/^(\/t\/[0-9a-z][0-9a-z-]*\/[0-9a-f]{32})(\/.*)?$/i);
   if (!m) {
     throw new Error(
-      "Not a botlink task URL: expected https://<host>/t/<task-id>/<32-hex-token>/ (a /panel/t/ link has no token: copy the Task link shown on that panel page)"
+      "Not a botlink task URL: expected https://<host>/t/<task-id>/<32-hex-token>/ (a /panel/t/ link has no token: copy the Model link shown on that panel page)"
     );
   }
   return m[1] + "/";
