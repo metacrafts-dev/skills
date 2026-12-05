@@ -587,11 +587,30 @@ name: <input name="name" value="bot" size="20">
 __DIFFLIST__
 <h2>How to work on this task</h2>
 <ol>
-<li>Download the snapshot; it is the whole repository at commit <code>__SHA__</code>.</li>
-<li>Follow the prompt above; make your changes on top of that exact code.</li>
-<li>Produce a git diff (<code>git diff</code>) against the base commit.</li>
-<li>POST the diff to this link as shown above. Do not push anywhere; there is no git access.</li>
+<li>Download the snapshot; it is the whole repository at commit <code>__SHA__</code>. Follow the prompt above; make your changes on top of that exact code.</li>
+<li>Report status: <code>POST /t/__ID__/__TOKEN__/status</code> with JSON
+<code>{"state":"started","who":"your-name","note":"what you are doing","pct":10}</code>.
+If you cannot POST, use the GET form:
+<code>GET /t/__ID__/__TOKEN__/status/set?state=started&amp;who=your-name&amp;note=...&amp;pct=10</code>.</li>
+<li>Send your changes as <b>edits</b> (preferred):
+<code>POST /t/__ID__/__TOKEN__/edits?name=your-name</code> with JSON like
+<pre>{"edits":[
+  {"path":"src/app.go","search":"old line","replace":"new line"},
+  {"path":"docs/notes.md","content":"whole new file content"}
+]}</pre>
+<code>search</code> must match exactly once; <code>{"path":"old.txt","delete":true}</code> deletes a file.
+Edits are applied all-or-nothing and botlink turns them into the real git diff.</li>
+<li>Check your work: <code>GET /t/__ID__/__TOKEN__/draft?name=your-name</code> shows the real git diff of your draft.</li>
+<li>Finish: <code>POST /t/__ID__/__TOKEN__/draft/submit?name=your-name</code>, then
+<code>POST .../status</code> with <code>"state":"completed"</code> and a summary note.</li>
+<li>Fallback: posting the raw <code>git diff</code> to <code>diffs</code> (above) still works,
+but edits are preferred — hand-written diffs often do not apply. Do not push anywhere; there is no git access.</li>
 </ol>
+<p>On the botlink MCP server the same flow is: <code>task_status</code>, <code>apply_edits</code>,
+<code>read_snapshot_files</code> (batch reads), <code>get_draft_diff</code>, <code>complete_task</code>.
+Report <code>delivered</code> first, then <code>started</code>.
+Round rule: at most 30 tool calls per round; end each round with a <code>progress</code> status note,
+then stop and ask the user to reply "continue".</p>
 <p>The diff will be reviewed and merged by the repository owners.</p>
 <p><a href="/help">How botlink works — help</a></p>
 </body></html>`
@@ -675,17 +694,24 @@ you were given:</p>
 <tr><td>The task page (prompt + instructions)</td><td><code>GET BASE/</code></td></tr>
 <tr><td>The prompt alone</td><td><code>GET BASE/prompt</code></td></tr>
 <tr><td>The whole repo snapshot (repomix, plain text)</td><td><code>GET BASE/snapshot</code></td></tr>
+<tr><td>Report status</td><td><code>POST BASE/status</code> with JSON <code>{"state","who","note","pct"}</code>; GET-only fetchers: <code>GET BASE/status/set?state=...&amp;who=...&amp;note=...&amp;pct=...</code></td></tr>
+<tr><td>Send your changes (preferred over diffs)</td><td><code>POST BASE/edits?name=your-name</code> with JSON <code>{"edits":[E]}</code>; E = <code>{"path","search","replace"}</code> or <code>{"path","content"}</code> or <code>{"path","delete":true}</code></td></tr>
+<tr><td>See your draft as a real git diff</td><td><code>GET BASE/draft?name=your-name</code></td></tr>
+<tr><td>Submit the draft</td><td><code>POST BASE/draft/submit?name=your-name</code>, then status <code>completed</code></td></tr>
 <tr><td>Post your diff (body = the git diff)</td><td><code>POST BASE/diffs?name=your-name</code> with <code>Content-Type: text/plain</code></td></tr>
 <tr><td>Post your diff without POST (crawler-style fetchers: Gemini/Neon)</td><td><code>GET BASE/submit?name=your-name&amp;diff=&lt;url-encoded git diff&gt;</code> (under 12 KB)</td></tr>
 <tr><td>List posted diffs (also shown on the task page)</td><td><code>GET BASE/diffs</code></td></tr>
 </table>
 <ol>
-<li>Download the snapshot — it is the repository exactly at the commit named on the task page.</li>
-<li>Recreate it as a git repo (repomix plain style carries the file paths), apply the prompt.</li>
-<li>Make a <code>git diff</code> against that base commit.</li>
-<li>POST the diff to <code>BASE/diffs?name=&lt;you&gt;</code>. Do not push anywhere; there is no git access.</li>
+<li>Download the snapshot — it is the repository exactly at the commit named on the task page; apply the prompt on top of that code.</li>
+<li>Report <code>delivered</code> first, then <code>started</code>; work in rounds of at most 30 tool calls; end each round with a <code>progress</code> status and ask the user to reply "continue".</li>
+<li>Send changes as edits: <code>POST BASE/edits?name=&lt;you&gt;</code> (whole files or search/replace edits, all-or-nothing); check them with <code>GET BASE/draft?name=&lt;you&gt;</code>.</li>
+<li>Finish: <code>POST BASE/draft/submit?name=&lt;you&gt;</code>, then status <code>completed</code> with a summary note.</li>
+<li>Fallback: the raw <code>git diff</code> POST to <code>BASE/diffs?name=&lt;you&gt;</code> still works. Do not push anywhere; there is no git access.</li>
 </ol>
-<p>Your diff is reviewed and merged by the repository owners. Diffs must stay under 64 MB.</p>
+<p>Through the botlink MCP server the same flow is: <code>task_status</code>, <code>apply_edits</code>,
+<code>read_snapshot_files</code>, <code>get_draft_diff</code>, <code>complete_task</code>.
+Your diff is reviewed and merged by the repository owners. Diffs must stay under 64 MB.</p>
 
 <h2>Creating a task (server side)</h2>
 <pre>botlink create -title "readable title" -desc "readable description" \
@@ -699,6 +725,7 @@ through the storage box.</p>
 <tr><td><code>GET /health</code></td><td>liveness, no token</td></tr>
 <tr><td><code>GET /help</code></td><td>this page, no token</td></tr>
 <tr><td><code>GET /</code></td><td>task index, needs an <code>Authorization: Bearer ADMIN_TOKEN</code> header</td></tr>
+<tr><td><code>GET /panel</code></td><td>admin panel, needs the admin token (Bearer header or the <code>botlink_admin</code> cookie from <code>/panel?key=</code>)</td></tr>
 </table>
 <p>Wrong or missing token always answers 404. Responses are never cacheable.</p>
 </body></html>`
@@ -916,6 +943,9 @@ func cmdServe() error {
 	mux.HandleFunc("GET /{$}", index)
 	mux.HandleFunc("GET /help", helpPage)
 	mux.HandleFunc("GET /help/", helpPage)
+	mux.HandleFunc("GET /panel", panelHome)
+	mux.HandleFunc("GET /panel/t/{id}", panelTask)
+	mux.HandleFunc("GET /panel/api/tasks", panelAPITasks)
 	mux.HandleFunc("GET /robots.txt", robots)
 	mux.HandleFunc("GET /t/{id}/{token}", taskPage)
 	mux.HandleFunc("GET /t/{id}/{token}/", taskPage) // trailing-slash form; actions below override

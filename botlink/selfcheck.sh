@@ -7,7 +7,8 @@ cd "$(dirname "$0")"
 WORK=$(mktemp -d) && trap 'rm -rf "$WORK"' EXIT
 PORT=${SELFCHECK_PORT:-25791}
 BIN=${BOTLINK_BIN:-$PWD/botlink}  # never the live /opt binary
-export BOTLINK_DIR="$WORK/data" BOTLINK_PORT=$PORT BOTLINK_BIND=127.0.0.1 BOTLINK_REMOTE=selfcheck-nonexistent:
+ADMIN=selfcheck-admin-0123456789abcdef
+export BOTLINK_DIR="$WORK/data" BOTLINK_PORT=$PORT BOTLINK_BIND=127.0.0.1 BOTLINK_REMOTE=selfcheck-nonexistent: BOTLINK_ADMIN_TOKEN="$ADMIN"
 fail() { echo "SELF-FAIL: $1"; exit 1; }
 
 git init -q "$WORK/repo" && cd "$WORK/repo"
@@ -64,3 +65,17 @@ curl -sf "$B/submit?name=neon-get&diff=$D" | grep -q '^accepted as ' || fail "GE
 curl -sf "$B/" | grep -q 'neon-get' || fail "posted diffs not listed on page"
 curl -sf "$B/" | grep -q 'href="/help"' || fail "help backlink missing"
 curl -sf "http://127.0.0.1:$PORT/robots.txt" | grep -q 'Allow: /' || fail "robots not open"
+
+echo "== panel: admin gate, key login, cookie, api, detail"
+PB="http://127.0.0.1:$PORT/panel"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB")" = 404 ] || fail "panel open without auth"
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$PB?key=wrong")" = 404 ] || fail "panel wrong key not 404"
+curl -s -H "Authorization: Bearer $ADMIN" "$PB" | grep -q "$ID" || fail "panel bearer list missing task id"
+R=$(curl -s -D - -o /dev/null "$PB?key=$ADMIN")
+echo "$R" | head -1 | grep -q ' 303 ' || fail "panel?key not 303: $(head -1 <<<"$R")"
+CK=$(echo "$R" | grep -i '^set-cookie: botlink_admin=' | head -1 | cut -d' ' -f2 | cut -d';' -f1)
+[ -n "$CK" ] || fail "panel?key set no cookie"
+curl -s -H "Cookie: $CK" "$PB" | grep -q "$ID" || fail "panel cookie auth failed"
+curl -sf -H "Cookie: $CK" "$PB/api/tasks" | grep -q "$ID" || fail "panel api missing id"
+curl -sf -H "Cookie: $CK" "$PB/t/$ID" | grep -q "$ID" || fail "panel detail wrong"
+curl -sf "$B/" | grep -q 'edits' || fail "task page missing edits flow"
