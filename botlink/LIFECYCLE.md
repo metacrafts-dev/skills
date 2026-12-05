@@ -20,11 +20,12 @@ New:
 - `meta.json`: `{"source_session":"…","root_dir":"…","model_hint":"…"}` (written once at create; empty strings allowed for model_hint).
 - `events.jsonl`: append-only, one JSON object per line:
   `{"ts":"<RFC3339 UTC>","state":"<state>","who":"<name>","note":"<text>","pct":<0-100 or -1>}`
+- `base.tar.gz`: gzipped `git archive` of `base_sha`, written at create time from the clean clone — the exact base file bytes. Never served over HTTP.
 - `drafts/<who>/files/<repo-relative path>`: full new content of each changed or added file.
 - `drafts/<who>/deleted.txt`: repo-relative paths deleted in the draft, one per line.
 
 `<who>` is the name the model gives: `[a-z0-9._-]{1,40}` after lowercasing; anything else is rejected with 400.
-Paths must be clean and relative: reject an absolute path, any `..` segment, a backslash or a NUL with 400.
+Paths must be clean and relative: reject an absolute path, any `..` segment, any `.git` segment (case-insensitive), a backslash or a NUL with 400.
 Size limits: 2 MB per file and 16 MB per edits request.
 Every write to these files is followed by `syncUp(id, <sub>)` like the existing diffs code.
 
@@ -45,12 +46,15 @@ Every write to these files is followed by `syncUp(id, <sub>)` like the existing 
 | `POST edits` | query `name=<who>`; JSON `{"edits":[E…]}` where E is `{"path","content"}` (write whole file) or `{"path","search","replace"}` (search must match **exactly once** in the current draft-or-base content) or `{"path","delete":true}` | All-or-nothing. `200 {"ok":true,"files_changed":N}`, or `422 {"ok":false,"errors":[{"index":i,"path":p,"error":"…"}]}` with nothing written |
 | `GET draft` | query `name=<who>` | `200 text/plain` unified git diff of the draft vs the base snapshot (empty body if no changes) |
 | `POST draft/submit` | query `name=<who>` | Generates the diff, stores it via the existing `storePatch` as a posted diff, `200 {"ok":true,"diff":"<stored file name>"}`; `409` if the draft is empty |
-| `POST diffs` (existing) | — | Now also validated: `git apply --check` against the base files reconstructed from the snapshot. On failure: `422` + the git error text; nothing stored |
+| `POST diffs` (existing) | — | Now also validated: `git apply --check` against the base files from `base.tar.gz` (the snapshot for old tasks). On failure: `422` + the git error text; nothing stored |
 
-**Base content** of a path = its file body in `snapshot.txt`. The format is repomix plain: blocks of
-`================\nFile: <path>\n================\n<content>` (see `botlink-mcp/src/repomix-index.ts` for
-the reference parser). Parsing lives in `botlink/snapshot.go`:
-`func parseSnapshot(b []byte) (map[string]string, error)`.
+**Base content** of a path = its exact bytes from `base.tar.gz`: a gzipped `git archive` of `base_sha`,
+created at create time from the clean clone and never served over HTTP. `taskBase` in `botlink/drafts.go`
+reads it (regular files only, `.git` paths skipped) and caches it per task id by the archive's mtime.
+Old tasks without `base.tar.gz` fall back to parsing `snapshot.txt` (repomix plain: blocks of
+`================\nFile: <path>\n================\n<content>`; see `botlink-mcp/src/repomix-index.ts`
+and `botlink/snapshot.go`'s `parseSnapshot`) — that parse is lossy (trimmed whitespace, ambiguous
+trailing newline, forgeable `File:` headers), which is why the archive exists.
 **Diff generation:** in a temp dir, `git init`, write the base files for the touched paths, commit,
 apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefixes; new files and deletes included). Remove the temp dir.
 
