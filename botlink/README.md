@@ -16,7 +16,7 @@ old and the new VPS; tasks sync through the storage box (`rclone`, remote
 /opt/botlink/main.go          the whole service
 /opt/botlink/botlink.env      config (chmod 600; holds BOTLINK_ADMIN_TOKEN)
 /opt/botlink/botlink.service  systemd unit
-/opt/botlink/data/tasks/<id>/ task.json, prompt.md, snapshot.txt, diffs/*.patch
+/opt/botlink/data/tasks/<id>/ task.json, prompt.md, snapshot.txt, diffs/*.patch, events.jsonl, meta.json
 hostbrr:botlink/tasks/<id>/   same, on the storage box
 ```
 
@@ -26,7 +26,8 @@ hostbrr:botlink/tasks/<id>/   same, on the storage box
 cd /opt/botlink
 sudo -E ./botlink create -title "A8.6 permission names" \
   -desc "Fix module prefixes on production permission names" \
-  -prompt /path/to/prompt.md -repo /root/workspace/projects/business-os -sha origin/dev
+  -prompt /path/to/prompt.md -repo /root/workspace/projects/business-os -sha origin/dev \
+  -source my-session
 ```
 
 - `-prompt -` reads the prompt from stdin.
@@ -35,6 +36,43 @@ sudo -E ./botlink create -title "A8.6 permission names" \
   create (exit 3) — fix the repo, retry.
 - Prints the link: `http://HOST:8791/t/<id>/<32-hex-token>`.
 - Task id = `<yyyymmdd>-<slug-of-title>`; the readable description is in the page.
+
+## Lifecycle: events, status, wait
+
+Every task carries a lifecycle — `created → delivered → started → (progress)*
+→ completed | failed → picked_up` — logged in `events.jsonl` (append-only, one
+JSON object per line) next to the task, plus `meta.json` written at create.
+The full contract (states, routes, drafts, panel, MCP) is in
+[LIFECYCLE.md](LIFECYCLE.md).
+
+New `create` flags:
+
+- `-source <session name>` — **required**; the harness session that created the
+  task. Validated with the who rule (lowercased, `[a-z0-9._-]{1,40}`; anything
+  else exits 2). Recorded in `meta.json` and as the `who` of the initial
+  `created` event.
+- `-root <dir>` — root dir recorded in `meta.json` (defaults to `-repo`).
+- `-model <hint>` — model hint recorded in `meta.json` (may be empty).
+- `-github` now **defaults to true**; pass `-github=false` to skip the export repo.
+
+Create prints one extra line, the long-poll the harness runs while the model
+works (the wait returns as soon as the task is completed/failed/picked_up):
+
+    wait: curl -s "http://127.0.0.1:<port>/t/<id>/<token>/wait?timeout=14400"
+
+Lifecycle routes (token-gated like everything under `/t/<id>/<token>/`):
+
+- `POST <link>/status` — body `{"state","who","note","pct"}` (`pct` optional,
+  default -1; note ≤ 4000 chars) → `200 {"ok":true,"state":…,"pct":…}`
+- `GET <link>/status` — `200 {"state","pct","meta":{…},"events":[…],"drafts":{…}}`
+- `GET <link>/status/set?state=…&who=…&note=…&pct=…` — the GET form of POST
+  status for crawler-style fetchers; rejects `picked_up`
+- `GET <link>/wait?until=completed&timeout=600` — long-poll (re-checks the
+  events every 2 s; `timeout` capped at 14400 s) → `200` + the status JSON when
+  the state is terminal, else `408` + the same JSON
+
+Waits read only the task's local `events.jsonl` — run the wait on the box that
+serves the public link (the new VPS).
 
 ## The link (what a bot sees)
 

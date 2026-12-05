@@ -174,6 +174,16 @@ func syncDown(id string) {
 	}
 }
 
+// syncArgs builds the rclone argument list that pushes src to dst: copyto for
+// a single file (dst is the exact remote path — plain copy would nest the file
+// as dst/<basename>/<basename>), copy for a directory (dst is its parent).
+func syncArgs(src, dst string, isFile bool) []string {
+	if isFile {
+		return []string{"copyto", src, dst}
+	}
+	return []string{"copy", src, dst}
+}
+
 func syncUp(id, sub string) {
 	rd := remoteDir(id)
 	if rd == "" {
@@ -185,7 +195,11 @@ func syncUp(id, sub string) {
 		src = filepath.Join(src, sub)
 		dst = rd + "/" + sub
 	}
-	if err := exec.Command("rclone", "copy", src, dst).Run(); err != nil {
+	isFile := false
+	if st, err := os.Stat(src); err == nil {
+		isFile = st.Mode().IsRegular()
+	}
+	if err := exec.Command("rclone", syncArgs(src, dst, isFile)...).Run(); err != nil {
 		log.Printf("sync up %s/%s: %v", id, sub, err)
 	}
 }
@@ -236,10 +250,22 @@ func cmdCreate(args []string) int {
 	prompt := fs.String("prompt", "", "prompt file path, or - for stdin (required)")
 	repo := fs.String("repo", "", "git repository path (required)")
 	sha := fs.String("sha", "HEAD", "commit to snapshot")
-	github := fs.Bool("github", false, "also publish a short-lived GitHub repo (scenario 2)")
+	source := fs.String("source", "", "source session name (required)")
+	root := fs.String("root", "", "root dir recorded in meta.json (default: -repo)")
+	model := fs.String("model", "", "model hint recorded in meta.json")
+	github := fs.Bool("github", true, "also publish a short-lived GitHub repo (scenario 2; -github=false opts out)")
 	fs.Parse(args)
-	if *title == "" || *prompt == "" || *repo == "" {
+	if *title == "" || *prompt == "" || *repo == "" || *source == "" {
 		fs.Usage()
+		return 2
+	}
+	if *root == "" {
+		*root = *repo
+	}
+	// -source lands in the created event's who, so it gets the who rule too.
+	src, srcOK := validWho(*source)
+	if !srcOK {
+		fmt.Fprintf(os.Stderr, "error: bad -source %q: must be [a-z0-9._-]{1,40} after lowercasing\n", *source)
 		return 2
 	}
 	if remote == "" {
@@ -330,8 +356,28 @@ func cmdCreate(args []string) int {
 		return 2
 	}
 	syncUp(id, "")
+	if err := writeMeta(id, map[string]string{
+		"source_session": src,
+		"root_dir":       *root,
+		"model_hint":     *model,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "error: write meta.json: %v\n", err)
+		return 2
+	}
+	if err := appendEvent(id, event{State: "created", Who: src, Pct: -1}); err != nil {
+		fmt.Fprintf(os.Stderr, "error: append created event: %v\n", err)
+		return 2
+	}
+	// The serving process (user botlink) appends to events.jsonl later; the
+	// CLI usually runs as root, so hand the file over like the task dir above.
+	if os.Geteuid() == 0 {
+		if err := exec.Command("chown", "botlink:botlink", filepath.Join(tdir, "events.jsonl")).Run(); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: chown events.jsonl failed: %v\n", err)
+		}
+	}
 	fmt.Printf("created %s\n", id)
 	fmt.Printf("link: http://HOST:%s/t/%s/%s\n", port, id, t.Token)
+	fmt.Printf("wait: curl -s \"http://127.0.0.1:%s/t/%s/%s/wait?timeout=14400\"\n", port, id, t.Token)
 	if t.GithubRepo != "" {
 		fmt.Printf("github: https://github.com/%s (short-lived; delete with: botlink cleanup %s)\n",
 			t.GithubRepo, id)
@@ -925,6 +971,10 @@ func cmdServe() error {
 	mux.HandleFunc("POST /t/{id}/{token}/diffs", diffs)
 	mux.HandleFunc("GET /t/{id}/{token}/submit", submitGet)
 	mux.HandleFunc("GET /t/{id}/{token}/diff/{name}", diffDownload)
+	mux.HandleFunc("POST /t/{id}/{token}/status", statusPost)
+	mux.HandleFunc("GET /t/{id}/{token}/status", statusGet)
+	mux.HandleFunc("GET /t/{id}/{token}/status/set", statusSet)
+	mux.HandleFunc("GET /t/{id}/{token}/wait", waitTask)
 	addr := bind + ":" + port
 	log.Printf("botlink serving on %s, data %s, remote %s", addr, dir, orDefault(remote, "disabled"))
 	srv := &http.Server{
