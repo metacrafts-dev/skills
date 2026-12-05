@@ -71,7 +71,12 @@ from the checked-out tree.
 **Diff generation:** in a temp dir, `git init`, write the base files for the touched paths, commit,
 apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefixes; new files and deletes included). Remove the temp dir.
 
-## Admin panel (admin-token gated; never list task tokens without it)
+## Keys (both optional, off by default)
+- `BOTLINK_ADMIN_AUTH=on` (botlink.env, read by both services) enforces the admin key; `BOTLINK_MCP_AUTH=on` (botlink-mcp.env) enforces the access key on `/mcp` (Bearer header or `?key=`). Toggle with `botlink-keys`.
+- With the admin key off, `/panel`, `/` and `list_tasks`/`harvest_prs`/`delete_task` are open to anyone.
+- Panel rows and detail pages show the full task link (`BOTLINK_PUBLIC_URL`, default `https://botlink.bitrails.dev`).
+
+## Admin panel (the gating below applies when the admin key is on)
 - `GET /panel` — HTML list, newest first. Columns: id, title, source_session, model_hint, state, pct, last event time, and a GitHub link if there is a repo.
 - `GET /panel/t/{id}` — detail page: description, meta, the escaped prompt, the events timeline, drafts (who, files changed, link to the draft diff), posted diffs, the task link and the GitHub repo.
 - `GET /panel/api/tasks` — the same data as JSON.

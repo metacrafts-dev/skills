@@ -42,7 +42,10 @@ var (
 	remote  = os.Getenv("BOTLINK_REMOTE") // rclone remote:path; empty = no sync
 	npx     = env("BOTLINK_NPX", "npx")
 	adminTk = os.Getenv("BOTLINK_ADMIN_TOKEN")
-	maxBody = int64(64) << 20
+	// the admin key is optional: only BOTLINK_ADMIN_AUTH=on enforces it
+	adminAuth = os.Getenv("BOTLINK_ADMIN_AUTH") == "on"
+	publicURL = strings.TrimRight(env("BOTLINK_PUBLIC_URL", "https://botlink.bitrails.dev"), "/")
+	maxBody   = int64(64) << 20
 )
 
 func env(k, def string) string {
@@ -69,8 +72,8 @@ type task struct {
 	Created      string `json:"created"`
 	Repo         string `json:"repo"`
 	BaseSHA      string `json:"base_sha"`
-	GithubRepo   string `json:"github_repo,omitempty"`    // scenario 2: short-lived export repo
-	HarvestedPRs []int  `json:"harvested_prs,omitempty"`  // PRs already pulled into diffs/
+	GithubRepo   string `json:"github_repo,omitempty"`   // scenario 2: short-lived export repo
+	HarvestedPRs []int  `json:"harvested_prs,omitempty"` // PRs already pulled into diffs/
 }
 
 func run(cmd string, args ...string) (string, error) {
@@ -105,10 +108,10 @@ func remoteDir(id string) string {
 // only when rclone itself succeeded, and the pull goes to a temp dir that is
 // renamed into place only when task.json arrived (no partial tasks, no empty dirs).
 var (
-	syncSem  = make(chan struct{}, 2)      // host-wide rclone slots
-	syncMu   sync.Mutex                    // guards inflight + missTTL
-	inflight = map[string]chan struct{}{}  // closed when the copy for that id finished
-	missTTL  = map[string]time.Time{}      // ids that truly have nothing remote
+	syncSem  = make(chan struct{}, 2)     // host-wide rclone slots
+	syncMu   sync.Mutex                   // guards inflight + missTTL
+	inflight = map[string]chan struct{}{} // closed when the copy for that id finished
+	missTTL  = map[string]time.Time{}     // ids that truly have nothing remote
 	tokPath  = regexp.MustCompile(`^(/t/[^/]+/)[0-9a-f]{32}`)
 )
 
@@ -783,6 +786,32 @@ you were given:</p>
 <code>read_snapshot_files</code>, <code>get_draft_diff</code>, <code>complete_task</code>.
 Your diff is reviewed and merged by the repository owners. Diffs must stay under 64 MB.</p>
 
+<h2>Running Neon (MCP) and Spark (HTTP)</h2>
+<ol>
+<li>A harness creates the task (MCP <code>create_task</code>, or <code>botlink create</code>).</li>
+<li>Open <a href="/panel">/panel</a>, click the task and copy the full <b>Task link</b>
+(<code>https://&lt;host&gt;/t/&lt;task-id&gt;/&lt;token&gt;/</code>). A <code>/panel/t/...</code> address is not a task link.</li>
+<li><b>Neon</b>: add the MCP server <code>https://&lt;host&gt;/mcp</code> once, then paste the task link into the chat.
+Reply <code>continue</code> after each round.</li>
+<li><b>Spark</b>: no MCP. Paste the task link and tell it to follow the page; it uses the HTTP routes above.</li>
+<li>Running both: simplest is one task per model. On a shared task give each its own <code>who</code> name
+(drafts and diffs stay separate), but the task state follows the latest report, so the harness
+<code>wait</code> returns when the first one finishes.</li>
+<li>The harness waits, reads the diffs, reviews them, then runs <code>pickup_task</code>.</li>
+</ol>
+
+<h2>Keys (optional, off by default)</h2>
+<table>
+<tr><th>Key</th><th>Protects</th><th>When on</th></tr>
+<tr><td>access</td><td><code>/mcp</code></td><td>header <code>Authorization: Bearer KEY</code>, or connector URL <code>/mcp?key=KEY</code></td></tr>
+<tr><td>admin</td><td><code>/panel</code>, <code>/</code>, MCP <code>list_tasks</code>/<code>harvest_prs</code>/<code>delete_task</code></td><td>panel shows a key form; those tools need <code>admin_token</code></td></tr>
+</table>
+<pre>sudo botlink-keys status
+sudo botlink-keys enable access|admin|both
+sudo botlink-keys disable access|admin|both
+sudo botlink-keys show        # print the keys</pre>
+<p>Task links work with either setting: the token in the link is their credential.</p>
+
 <h2>Creating a task (server side)</h2>
 <pre>botlink create -title "readable title" -desc "readable description" \
   -prompt prompt.md -repo /path/to/repo -sha origin/dev</pre>
@@ -794,10 +823,10 @@ through the storage box.</p>
 <table>
 <tr><td><code>GET /health</code></td><td>liveness, no token</td></tr>
 <tr><td><code>GET /help</code></td><td>this page, no token</td></tr>
-<tr><td><code>GET /</code></td><td>task index, needs an <code>Authorization: Bearer ADMIN_TOKEN</code> header</td></tr>
-<tr><td><code>GET /panel</code></td><td>admin panel, needs the admin token (Bearer header or the <code>botlink_admin</code> cookie from <code>/panel?key=</code>)</td></tr>
+<tr><td><code>GET /</code></td><td>task index (admin key, if on)</td></tr>
+<tr><td><code>GET /panel</code></td><td>task panel with full task links (admin key, if on)</td></tr>
 </table>
-<p>Wrong or missing token always answers 404. Responses are never cacheable.</p>
+<p>A wrong or missing task token always answers 404. Responses are never cacheable.</p>
 </body></html>`
 
 func helpPage(w http.ResponseWriter, r *http.Request) {
@@ -811,9 +840,7 @@ func robots(w http.ResponseWriter, r *http.Request) {
 }
 
 func index(w http.ResponseWriter, r *http.Request) {
-	if adminTk == "" || subtle.ConstantTimeCompare(
-		[]byte(tokenHex(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))),
-		[]byte(tokenHex(adminTk))) != 1 {
+	if !adminOK(r) {
 		writeStr(w, 403, "text/plain; charset=utf-8", "index requires an Authorization: Bearer ADMIN_TOKEN header\n")
 		return
 	}
@@ -867,9 +894,9 @@ func taskPage(w http.ResponseWriter, r *http.Request) {
 		"__TITLE__": html.EscapeString(t.Title), "__ID__": html.EscapeString(t.ID),
 		"__TOKEN__": t.Token, "__REPO__": html.EscapeString(t.Repo),
 		"__SHA__": html.EscapeString(t.BaseSHA), "__CREATED__": html.EscapeString(t.Created),
-		"__DESC__": html.EscapeString(t.Description),
+		"__DESC__":   html.EscapeString(t.Description),
 		"__PROMPT__": html.EscapeString(string(prompt)), "__SIZE__": size,
-		"__NDIFF__":  strconv.Itoa(len(items)),
+		"__NDIFF__":    strconv.Itoa(len(items)),
 		"__DIFFLIST__": strings.Join(items, "<br>\n"),
 	})
 	writeStr(w, 200, "text/html; charset=utf-8", page)

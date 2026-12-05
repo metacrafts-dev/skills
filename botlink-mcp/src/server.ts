@@ -25,6 +25,11 @@ const PORT = Number(process.env.BOTLINK_MCP_PORT ?? 8792);
 const BEARER_TOKEN = process.env.BOTLINK_MCP_BEARER_TOKEN ?? "";
 const BOTLINK_BIN = process.env.BOTLINK_BIN ?? "/opt/botlink/botlink";
 const BOTLINK_ADMIN_TOKEN = process.env.BOTLINK_ADMIN_TOKEN ?? "";
+// Both keys are optional and off unless switched on (see botlink-keys).
+const MCP_AUTH = process.env.BOTLINK_MCP_AUTH === "on";
+const ADMIN_AUTH = process.env.BOTLINK_ADMIN_AUTH === "on";
+const adminDenied = (token?: string) => ADMIN_AUTH && (!BOTLINK_ADMIN_TOKEN || token !== BOTLINK_ADMIN_TOKEN);
+const ADMIN_ARG = z.string().optional().describe("botlink admin token; only needed when the admin key is enabled");
 // Where the task's source repositories live ON THIS HOST (create_task and
 // run_checks resolve <repo_root>/<repo-name> from the task metadata).
 const REPO_ROOT = process.env.BOTLINK_MCP_REPO_ROOT ?? "/root/workspace/projects";
@@ -430,12 +435,12 @@ function createMrtServer(): McpServer {
     "list_tasks",
     {
       title: "List Botlink Tasks",
-      description: "Lists all tasks (id, created, title, description). Requires the botlink admin token.",
-      inputSchema: { admin_token: z.string().min(1).describe("botlink admin token (BOTLINK_ADMIN_TOKEN)") },
+      description: "Lists all tasks (id, created, title, description). Needs admin_token only when the admin key is enabled.",
+      inputSchema: { admin_token: ADMIN_ARG },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async ({ admin_token }) => {
-      const r = await botlinkFetch("/", "", { headers: { Authorization: `Bearer ${admin_token}` } });
+      const r = await botlinkFetch("/", "", { headers: { Authorization: `Bearer ${admin_token ?? ""}` } });
       if (!r.ok) return errorResult(`botlink index: HTTP ${r.status}`);
       return textResult(r.text);
     }
@@ -494,16 +499,16 @@ function createMrtServer(): McpServer {
     "harvest_prs",
     {
       title: "Harvest PRs",
-      description: "Pulls new pull-request diffs from a task's short-lived GitHub export repo into the task. Requires the botlink admin token on this host.",
+      description: "Pulls new pull-request diffs from a task's short-lived GitHub export repo into the task. Needs admin_token only when the admin key is enabled.",
       inputSchema: {
         url: z.string().url().describe("botlink task URL"),
-        admin_token: z.string().min(1).describe("botlink admin token"),
+        admin_token: ADMIN_ARG,
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     async ({ url, admin_token }) => {
       const taskPath = taskPathFromUrl(url);
-      if (admin_token !== BOTLINK_ADMIN_TOKEN) return errorResult("admin token mismatch");
+      if (adminDenied(admin_token)) return errorResult("admin token mismatch");
       const r = await botlinkCLI(["harvest", idFromTaskPath(taskPath)]);
       return r.ok ? textResult(r.out) : errorResult(r.out);
     }
@@ -513,17 +518,17 @@ function createMrtServer(): McpServer {
     "delete_task",
     {
       title: "Delete Task",
-      description: "Deletes a botlink task (local + storage box) and, with github: true, its short-lived GitHub export repo first. Requires the botlink admin token.",
+      description: "Deletes a botlink task (local + storage box) and, with github: true, its short-lived GitHub export repo first. Needs admin_token only when the admin key is enabled.",
       inputSchema: {
         url: z.string().url().describe("botlink task URL"),
-        admin_token: z.string().min(1).describe("botlink admin token"),
+        admin_token: ADMIN_ARG,
         github: z.boolean().default(true).describe("also delete the short-lived GitHub repo, if the task has one"),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ url, admin_token, github }) => {
       const taskPath = taskPathFromUrl(url);
-      if (admin_token !== BOTLINK_ADMIN_TOKEN) return errorResult("admin token mismatch");
+      if (adminDenied(admin_token)) return errorResult("admin token mismatch");
       const id = idFromTaskPath(taskPath);
       let skipLine = "";
       if (github) {
@@ -848,8 +853,14 @@ function idFromTaskPath(p: string) {
 
 
 function bearerAuth(req: Request, res: Response, next: NextFunction) {
-  if (!BEARER_TOKEN) return next();
-  const auth = req.headers.authorization ?? "";
+  if (!MCP_AUTH) return next();
+  if (!BEARER_TOKEN) {
+    res.status(401).json({ error: "Access key enabled but not set" });
+    return;
+  }
+  // ?key= is for connector UIs that accept only a URL.
+  const key = typeof req.query.key === "string" ? `Bearer ${req.query.key}` : "";
+  const auth = req.headers.authorization ?? key;
   const expected = `Bearer ${BEARER_TOKEN}`;
   const a = Buffer.from(auth);
   const b = Buffer.from(expected);

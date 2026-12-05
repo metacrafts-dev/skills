@@ -93,12 +93,13 @@ node dist/server.js               # run (needs botlink on BOTLINK_ORIGIN)
 
 Smoke test (all four tools + auth) is the curl set in this file's history;
 minimum check: `GET /healthz` → `{"ok":true}`, `POST /mcp` `tools/list`
-without bearer → 401.
+without bearer → 401 when the access key is on, 200 when off.
 
 ## Registering a model (e.g. Gemini/Neon)
 
-Add a remote MCP server: URL `https://mcp.bitrails.dev/mcp`, header
-`Authorization: Bearer <BOTLINK_MCP_BEARER_TOKEN>`. Then paste a botlink task URL in
+Add a remote MCP server: URL `https://botlink.bitrails.dev/mcp`. The access key is
+off by default; when on (`botlink-keys enable access`) send
+`Authorization: Bearer <BOTLINK_MCP_BEARER_TOKEN>` or use `/mcp?key=<token>`. Then paste a botlink task URL in
 chat; the model follows the server `instructions` (round guidance): reports
 `task_status delivered`/`started`, reads exactly what it needs
 (`get_task`, `search_snapshot`, batched `read_snapshot_files`) — no multi-megabyte

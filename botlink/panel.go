@@ -23,6 +23,9 @@ import (
 // cookie that GET /panel?key=<token> hands out. Constant-time compared
 // against the same adminTk that index() uses.
 func adminOK(r *http.Request) bool {
+	if !adminAuth {
+		return true
+	}
 	if adminTk == "" {
 		return false
 	}
@@ -94,7 +97,7 @@ func panelLoginPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // panelRow is one line of the list page and one object of /panel/api/tasks.
-// Task tokens deliberately stay out of it: the panel never lists tokens.
+// Link carries the task token: with the admin key off, the panel is public.
 type panelRow struct {
 	ID            string `json:"id"`
 	Title         string `json:"title"`
@@ -107,6 +110,8 @@ type panelRow struct {
 	RootDir       string `json:"root_dir,omitempty"`
 	ModelHint     string `json:"model_hint,omitempty"`
 	LastEvent     string `json:"last_event,omitempty"`
+
+	Link string `json:"link"`
 
 	createdTs string // list ordering key: created event ts, else task.json Created
 }
@@ -136,6 +141,7 @@ func panelRowFor(t *task) panelRow {
 		ID: t.ID, Title: t.Title, Description: t.Description,
 		Created: t.Created, GithubRepo: t.GithubRepo,
 		State: "created", Pct: -1,
+		Link: publicURL + "/t/" + t.ID + "/" + t.Token + "/",
 	}
 	if m, err := readMeta(t.ID); err == nil {
 		row.SourceSession, row.RootDir, row.ModelHint = m["source_session"], m["root_dir"], m["model_hint"]
@@ -294,7 +300,7 @@ const panelListTmpl = `<!doctype html><html><head><meta charset="utf-8">
 <h1>botlink tasks</h1>
 <p>{{len .}} tasks, newest first; auto-refreshes every 15 s.</p>
 <table>
-<tr><th>id</th><th>title</th><th>source</th><th>model</th><th>state</th><th>pct</th><th>last event</th><th>github</th></tr>
+<tr><th>id</th><th>title</th><th>source</th><th>model</th><th>state</th><th>pct</th><th>last event</th><th>github</th><th>task link</th></tr>
 {{range .}}<tr>
 <td><a href="/panel/t/{{.ID}}">{{.ID}}</a></td>
 <td>{{.Title}}</td>
@@ -304,6 +310,7 @@ const panelListTmpl = `<!doctype html><html><head><meta charset="utf-8">
 <td>{{if ge .Pct 0}}{{.Pct}}%{{else}}&mdash;{{end}}</td>
 <td>{{.LastEvent}}</td>
 <td>{{if .GithubRepo}}<a href="https://github.com/{{.GithubRepo}}">{{.GithubRepo}}</a>{{else}}&mdash;{{end}}</td>
+<td style="word-break:break-all"><a href="{{.Link}}">{{.Link}}</a></td>
 </tr>
 {{end}}</table>
 <p><a href="/help">How botlink works — help</a></p>
@@ -319,7 +326,9 @@ state <span class="badge {{stateClass .Row.State}}">{{.Row.State}}</span>
 {{if ge .Row.Pct 0}}&middot; {{.Row.Pct}}%{{end}}
 {{if .Row.LastEvent}}&middot; last event {{.Row.LastEvent}}{{end}}</p>
 <p>{{.Row.Description}}</p>
-<p><b>Task link:</b> <a href="/t/{{.Row.ID}}/{{.Token}}">/t/{{.Row.ID}}/{{.Token}}</a>
+<p><b>Task link (paste this to the model):</b></p>
+<pre>{{.Row.Link}}</pre>
+<p><a href="{{.Row.Link}}">open task page</a>
 {{if .Row.GithubRepo}}&middot; <b>GitHub:</b> <a href="https://github.com/{{.Row.GithubRepo}}">{{.Row.GithubRepo}}</a>{{end}}</p>
 <p><a href="/panel">&larr; all tasks</a></p>
 <h2>Meta</h2>

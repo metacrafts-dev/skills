@@ -8,7 +8,7 @@ WORK=$(mktemp -d) && trap 'rm -rf "$WORK"' EXIT
 PORT=${SELFCHECK_PORT:-25791}
 BIN=${BOTLINK_BIN:-$PWD/botlink}  # never the live /opt binary
 ADMIN=selfcheck-admin-0123456789abcdef
-export BOTLINK_DIR="$WORK/data" BOTLINK_PORT=$PORT BOTLINK_BIND=127.0.0.1 BOTLINK_REMOTE=selfcheck-nonexistent: BOTLINK_ADMIN_TOKEN="$ADMIN"
+export BOTLINK_DIR="$WORK/data" BOTLINK_PORT=$PORT BOTLINK_BIND=127.0.0.1 BOTLINK_REMOTE=selfcheck-nonexistent: BOTLINK_ADMIN_AUTH=on BOTLINK_ADMIN_TOKEN="$ADMIN"
 fail() { echo "SELF-FAIL: $1"; exit 1; }
 
 git init -q "$WORK/repo" && cd "$WORK/repo"

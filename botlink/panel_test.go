@@ -18,6 +18,8 @@ func TestAdminOK(t *testing.T) {
 	oldTk := adminTk
 	defer func() { adminTk = oldTk }()
 	adminTk = "panel-test-token"
+	adminAuth = true
+	defer func() { adminAuth = false }()
 	cases := []struct {
 		name   string
 		header string
@@ -45,6 +47,8 @@ func TestAdminOK(t *testing.T) {
 		}
 	}
 	adminTk = ""
+	adminAuth = true
+	defer func() { adminAuth = false }()
 	r := httptest.NewRequest("GET", "/panel", nil)
 	r.Header.Set("Authorization", "Bearer panel-test-token")
 	if adminOK(r) {
@@ -56,6 +60,8 @@ func TestPanelKeyLogin(t *testing.T) {
 	oldTk, oldDir := adminTk, dir
 	defer func() { adminTk, dir = oldTk, oldDir }()
 	adminTk, dir = "panel-key-token", t.TempDir()
+	adminAuth = true
+	defer func() { adminAuth = false }()
 
 	// right key: 303 + contract cookie, back to /panel
 	w := httptest.NewRecorder()
@@ -245,5 +251,22 @@ func TestPanelTasks(t *testing.T) {
 	rawJSON, _ := json.Marshal(rows)
 	if !strings.Contains(string(rawJSON), `"source_session":"s1"`) || strings.Contains(string(rawJSON), "token") {
 		t.Errorf("api json wrong: %s", rawJSON)
+	}
+}
+
+func TestAdminAuthOffByDefault(t *testing.T) {
+	oldDir := dir
+	defer func() { dir = oldDir }()
+	dir = t.TempDir()
+	if adminAuth {
+		t.Fatal("admin auth must be off unless BOTLINK_ADMIN_AUTH=on")
+	}
+	w := httptest.NewRecorder()
+	panelHome(w, httptest.NewRequest("GET", "/panel", nil))
+	if w.Code != 200 {
+		t.Errorf("open panel: code = %d, want 200", w.Code)
+	}
+	if got := panelRowFor(&task{ID: "x", Token: "abc"}).Link; got != publicURL+"/t/x/abc/" {
+		t.Errorf("link = %q", got)
 	}
 }

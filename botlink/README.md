@@ -170,6 +170,20 @@ through the Cloudflare API (tunnel configuration + proxied CNAME
 hostname, extend the tunnel's ingress list the same way. The old VPS keeps its
 instance on 127.0.0.1 as fallback; it shares tasks via the storage box.
 
+## Keys (optional, off by default)
+
+```bash
+sudo botlink-keys status
+sudo botlink-keys enable access|admin|both
+sudo botlink-keys disable access|admin|both
+sudo botlink-keys show
+```
+
+Access key protects `/mcp`; admin key protects `/panel`, `/` and the admin MCP tools.
+With both off, anyone who knows the hostname can list tasks (with full links),
+create and delete them. Install: `install -m 755 botlink-keys.sh /usr/local/bin/botlink-keys`.
+How to run Neon and Spark: see `/help`.
+
 ## Security notes
 
 - Snapshots are code: created only from a pinned SHA of a repo you choose, swept
