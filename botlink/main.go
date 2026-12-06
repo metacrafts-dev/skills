@@ -107,6 +107,11 @@ func remoteDir(id string) string {
 // single-flight map collapses same-id concurrent waits, misses are remembered
 // only when rclone itself succeeded, and the pull goes to a temp dir that is
 // renamed into place only when task.json arrived (no partial tasks, no empty dirs).
+// rcFlags bounds every rclone run: a dead storage box must fail fast and be
+// logged, never hang the HTTP request waiting on it. Kept after the positional
+// args so arg-position-sensitive stubs and scripts keep working.
+var rcFlags = []string{"--contimeout", "5s", "--timeout", "20s", "--retries", "1", "--low-level-retries", "2"}
+
 var (
 	syncSem  = make(chan struct{}, 2)     // host-wide rclone slots
 	syncMu   sync.Mutex                   // guards inflight + missTTL
@@ -152,7 +157,7 @@ func syncDown(id string) {
 
 	syncSem <- struct{}{}
 	tmp, _ := os.MkdirTemp(filepath.Join(dir), "pull-*")
-	err := exec.Command("rclone", "copy", rd, tmp).Run()
+	err := exec.Command("rclone", append([]string{"copy", rd, tmp}, rcFlags...)...).Run()
 	<-syncSem
 	_, statErr := os.Stat(filepath.Join(tmp, "task.json"))
 	switch {
@@ -203,7 +208,7 @@ func syncUp(id, sub string) {
 	if st, err := os.Stat(src); err == nil {
 		isFile = st.Mode().IsRegular()
 	}
-	if err := exec.Command("rclone", syncArgs(src, dst, isFile)...).Run(); err != nil {
+	if err := exec.Command("rclone", append(syncArgs(src, dst, isFile), rcFlags...)...).Run(); err != nil {
 		log.Printf("sync up %s/%s: %v", id, sub, err)
 	}
 }
@@ -593,7 +598,7 @@ func deleteTask(id string) error {
 		return fmt.Errorf("remove local: %w", err)
 	}
 	if rd := remoteDir(id); rd != "" {
-		if err := exec.Command("rclone", "purge", rd).Run(); err != nil {
+		if err := exec.Command("rclone", append([]string{"purge", rd}, rcFlags...)...).Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: remote purge failed: %v\n", err)
 		}
 	}

@@ -527,7 +527,7 @@ func pullRemoteTasks() error {
 	if remote == "" {
 		return nil
 	}
-	out, err := exec.Command("rclone", "lsf", "--dirs-only", remote+"/tasks/").Output()
+	out, err := exec.Command("rclone", append([]string{"lsf", "--dirs-only", remote + "/tasks/"}, rcFlags...)...).Output()
 	if err != nil {
 		return err
 	}

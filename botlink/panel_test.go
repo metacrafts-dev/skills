@@ -678,7 +678,7 @@ func TestPanelAPIPullsRemoteTasks(t *testing.T) {
 	dir, remote = t.TempDir(), "box:botlink"
 	os.MkdirAll(filepath.Join(dir, "tasks"), 0o755)
 	bin := t.TempDir()
-	stub := "#!/bin/sh\nif [ \"$1\" = lsf ]; then echo remote-one/; else echo '{\"id\":\"remote-one\",\"token\":\"ab\"}' > \"$3/task.json\"; fi\n"
+	stub := "#!/bin/sh\ncase \"$*\" in *--timeout*) ;; *) exit 9;; esac\nif [ \"$1\" = lsf ]; then echo remote-one/; else echo '{\"id\":\"remote-one\",\"token\":\"ab\"}' > \"$3/task.json\"; fi\n"
 	os.WriteFile(filepath.Join(bin, "rclone"), []byte(stub), 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	w := httptest.NewRecorder()
