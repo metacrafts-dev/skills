@@ -7,21 +7,37 @@
 <style>{{.CSS}}</style>
 </head>
 <body>
+{{template "icons"}}
 <div class="wrap">
   <header class="topbar">
-    <h1>botlink tasks</h1>
+    <div class="brand-title">
+      <span class="brand-mark" aria-hidden="true"><svg class="ico ico-lg" aria-hidden="true"><use href="#i-layers"/></svg></span>
+      <h1>botlink tasks</h1>
+    </div>
     <nav class="top-links">
-      <a class="link-btn" href="?sort={{.Sort}}&amp;order={{.Order}}&amp;format=md">Markdown</a>
-      <a class="link-btn" href="/help">Help</a>
+      <a class="link-btn" href="?sort={{.Sort}}&amp;order={{.Order}}&amp;format=md"><svg class="ico" aria-hidden="true"><use href="#i-markdown"/></svg><span>Markdown</span></a>
+      <a class="link-btn" href="/help"><svg class="ico" aria-hidden="true"><use href="#i-help"/></svg><span>Help</span></a>
     </nav>
   </header>
 
-  <p class="legend muted">Click a title for its details. <strong>Model link</strong>: paste this into the model (Neon or Spark).
-  <strong>GitHub code</strong>: an optional copy of the same task's code, only for a model's GitHub import.</p>
+  <p class="legend"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><span>Click a title for its details. <strong>Model link</strong>: paste this into the model (Neon or Spark).
+  <strong>GitHub code</strong>: an optional copy of the same task's code, only for a model's GitHub import.</span></p>
 
   <section class="totals" aria-label="Task totals">
-    <span class="stat-pill"><strong>{{.Total}}</strong> total</span>
-    {{range .Counts}}<span class="stat-pill{{if eq .Count 0}} stat-zero{{end}}"><span class="dot {{.Class}}"></span><strong>{{.Count}}</strong> {{.State}}</span>
+    <div class="stat-tile">
+      <div class="stat-head">
+        <span class="stat-label">total</span>
+        <span class="stat-icon b-total" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg></span>
+      </div>
+      <strong class="stat-val">{{.Total}}</strong>
+    </div>
+    {{range .Counts}}<div class="stat-tile{{if eq .Count 0}} stat-zero{{end}}">
+      <div class="stat-head">
+        <span class="stat-label">{{.State}}</span>
+        <span class="stat-icon {{.Class}}" aria-hidden="true"><svg class="ico" aria-hidden="true"><use href="#{{stateIcon .State}}"/></svg></span>
+      </div>
+      <strong class="stat-val">{{.Count}}</strong>
+    </div>
     {{end}}
   </section>
 
@@ -31,19 +47,23 @@
       <span>Select all</span>
     </label>
     <div class="sort-group">
-      <span class="sort-label">Sort</span>
-      <a class="pill{{if eq .Sort "created"}} active{{end}}" href="?sort=created&amp;order={{.Order}}">Created</a>
-      <a class="pill{{if eq .Sort "status"}} active{{end}}" href="?sort=status&amp;order={{.Order}}">Status</a>
-      <span class="sort-label">Order</span>
-      <a class="pill{{if eq .Order "desc"}} active{{end}}" href="?sort={{.Sort}}&amp;order=desc">Desc</a>
-      <a class="pill{{if eq .Order "asc"}} active{{end}}" href="?sort={{.Sort}}&amp;order=asc">Asc</a>
+      <div class="sort-sub">
+        <span class="sort-label">Sort</span>
+        <a class="pill{{if eq .Sort "created"}} active{{end}}" href="?sort=created&amp;order={{.Order}}"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg><span>Created</span></a>
+        <a class="pill{{if eq .Sort "status"}} active{{end}}" href="?sort=status&amp;order={{.Order}}"><svg class="ico" aria-hidden="true"><use href="#i-events"/></svg><span>Status</span></a>
+      </div>
+      <div class="sort-sub">
+        <span class="sort-label">Order</span>
+        <a class="pill{{if eq .Order "desc"}} active{{end}}" href="?sort={{.Sort}}&amp;order=desc"><svg class="ico" aria-hidden="true"><use href="#i-sort-desc"/></svg><span>Desc</span></a>
+        <a class="pill{{if eq .Order "asc"}} active{{end}}" href="?sort={{.Sort}}&amp;order=asc"><svg class="ico" aria-hidden="true"><use href="#i-sort-asc"/></svg><span>Asc</span></a>
+      </div>
     </div>
   </section>
 
   <div id="delete-errors" class="alert" role="alert" hidden>
     <div class="alert-head">
-      <span id="delete-errors-title">Some tasks could not be deleted</span>
-      <button type="button" class="btn" id="dismiss-errors">Dismiss</button>
+      <span class="alert-title"><svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg><span id="delete-errors-title">Some tasks could not be deleted</span></span>
+      <button type="button" class="btn" id="dismiss-errors"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg><span>Dismiss</span></button>
     </div>
     <ul id="delete-errors-list"></ul>
   </div>
@@ -69,11 +89,11 @@
         <a href="/panel/t/{{.ID}}" class="task-title">{{.Title}}</a>
         <div class="subline">
           <code>{{.ID}}</code>
-          <span title="{{.CreatedUTC}}">{{.CreatedRel}}</span>
+          <span class="meta-chip" title="{{.CreatedUTC}}"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg><span>{{.CreatedRel}}</span></span>
         </div>
       </div>
       <div class="cell-state">
-        <span class="badge {{stateClass .State}}">{{.State}}</span>
+        <span class="badge {{stateClass .State}}"><svg class="ico" aria-hidden="true"><use href="#{{stateIcon .State}}"/></svg><span>{{.State}}</span></span>
         {{if ge .Pct 0}}
         <div class="prog-row">
           <progress class="pbar" value="{{.Pct}}" max="100"></progress>
@@ -82,14 +102,14 @@
         {{end}}
       </div>
       <div class="cell-meta">
-        <span><span class="muted">src:</span> {{if .SourceSession}}<code>{{.SourceSession}}</code>{{else}}&mdash;{{end}}</span>
-        <span><span class="muted">model:</span> {{if .ModelHint}}<code>{{.ModelHint}}</code>{{else}}&mdash;{{end}}</span>
+        <span class="meta-chip" title="Source"><svg class="ico" aria-hidden="true"><use href="#i-source"/></svg><span>src:</span> {{if .SourceSession}}<code>{{.SourceSession}}</code>{{else}}&mdash;{{end}}</span>
+        <span class="meta-chip" title="Model"><svg class="ico" aria-hidden="true"><use href="#i-model"/></svg><span>model:</span> {{if .ModelHint}}<code>{{.ModelHint}}</code>{{else}}&mdash;{{end}}</span>
       </div>
       <div class="cell-event">
         {{if .LastEvent}}
         <div class="ev-line">
-          <span title="{{.LastEventUTC}}">{{.LastEventRel}}</span>
-          {{if .LastEventState}}<span class="badge {{stateClass .LastEventState}}">{{.LastEventState}}</span>{{end}}
+          <span class="meta-chip" title="{{.LastEventUTC}}"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg><span>{{.LastEventRel}}</span></span>
+          {{if .LastEventState}}<span class="badge {{stateClass .LastEventState}}"><svg class="ico" aria-hidden="true"><use href="#{{stateIcon .LastEventState}}"/></svg><span>{{.LastEventState}}</span></span>{{end}}
           {{if .LastEventWho}}<strong>{{.LastEventWho}}</strong>{{end}}
         </div>
         {{if .LastEventShort}}<div class="ev-note">{{.LastEventShort}}</div>{{end}}
@@ -98,16 +118,16 @@
         {{end}}
       </div>
       <div class="cell-links">
-        <div class="link-label">Model link</div>
+        <div class="link-label"><svg class="ico" aria-hidden="true"><use href="#i-link"/></svg><span>Model link</span></div>
         <div class="link-item">
           <a href="{{.Link}}" class="short-link" title="{{.Link}}">{{.ShortLink}}</a>
-          <button type="button" class="btn btn-primary copy-btn" data-copy="{{.Link}}">Copy</button>
+          <button type="button" class="btn btn-primary copy-btn" data-copy="{{.Link}}"><svg class="ico ico-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ico ico-check" aria-hidden="true"><use href="#i-check"/></svg><span class="btn-label">Copy</span></button>
         </div>
         {{if .GithubRepo}}
-        <div class="link-label">GitHub code <span class="muted">(optional)</span></div>
+        <div class="link-label"><svg class="ico" aria-hidden="true"><use href="#i-github"/></svg><span>GitHub code <span class="muted">(optional)</span></span></div>
         <div class="link-item">
           <a href="https://github.com/{{.GithubRepo}}" class="short-link" title="https://github.com/{{.GithubRepo}}">{{.ShortGithub}}</a>
-          <button type="button" class="btn copy-btn" data-copy="https://github.com/{{.GithubRepo}}">Copy</button>
+          <button type="button" class="btn copy-btn" data-copy="https://github.com/{{.GithubRepo}}"><svg class="ico ico-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ico ico-check" aria-hidden="true"><use href="#i-check"/></svg><span class="btn-label">Copy</span></button>
         </div>
         {{end}}
       </div>
@@ -115,15 +135,19 @@
     {{end}}
   </div>
   {{else}}
-  <div class="empty-state">No tasks yet.</div>
+  <div class="empty-state">
+    <span class="empty-icon" aria-hidden="true"><svg class="ico ico-xl" aria-hidden="true"><use href="#i-empty"/></svg></span>
+    <p class="empty-title">No tasks yet.</p>
+    <p class="empty-sub">Create a task with <code>botlink create</code> or MCP to see it here.</p>
+  </div>
   {{end}}
 
   <div id="bulk-bar" class="bulk-bar" hidden>
     <strong id="bulk-count">0 selected</strong>
     <div class="bulk-actions">
-      <button type="button" class="btn btn-primary" id="bulk-copy">Copy model links</button>
-      <button type="button" class="btn btn-danger" id="bulk-delete">Delete</button>
-      <button type="button" class="btn" id="bulk-clear">Clear</button>
+      <button type="button" class="btn btn-primary has-copy-icon" id="bulk-copy"><svg class="ico ico-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ico ico-check" aria-hidden="true"><use href="#i-check"/></svg><span class="btn-label">Copy model links</span></button>
+      <button type="button" class="btn btn-danger" id="bulk-delete"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete</span></button>
+      <button type="button" class="btn" id="bulk-clear"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg><span>Clear</span></button>
     </div>
   </div>
 </div>
@@ -157,10 +181,17 @@
 
   function flashLabel(btn, msg) {
     if (!btn) return;
-    var orig = btn.getAttribute("data-orig") || btn.textContent;
+    var lbl = btn.querySelector(".btn-label") || btn;
+    var orig = btn.getAttribute("data-orig") || lbl.textContent;
     btn.setAttribute("data-orig", orig);
-    btn.textContent = msg;
-    setTimeout(function () { btn.textContent = orig; }, 1400);
+    lbl.textContent = msg;
+    btn.classList.add("is-copied");
+    if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(function () {
+      lbl.textContent = orig;
+      btn.classList.remove("is-copied");
+      btn._copyTimer = null;
+    }, 1400);
   }
 
   function copyText(text, btn) {

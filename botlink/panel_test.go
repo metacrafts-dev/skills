@@ -216,6 +216,24 @@ func TestPanelStateClass(t *testing.T) {
 	}
 }
 
+func TestPanelStateIcon(t *testing.T) {
+	seen := map[string]string{}
+	for _, st := range panelStatesOrder {
+		got := panelStateIcon(st)
+		want := "i-state-" + st
+		if got != want {
+			t.Errorf("panelStateIcon(%q) = %q, want %q", st, got, want)
+		}
+		if prev, dup := seen[got]; dup {
+			t.Errorf("duplicate state icon %q for %q and %q", got, prev, st)
+		}
+		seen[got] = st
+	}
+	if got := panelStateIcon("bogus"); got != "i-state-unknown" {
+		t.Errorf("panelStateIcon(bogus) = %q, want i-state-unknown", got)
+	}
+}
+
 func writeTestTask(t *testing.T, id, title, desc, ghRepo, createdTS string, evs []event, prompt string) {
 	t.Helper()
 	tdir := filepath.Join(dir, "tasks", id)
@@ -667,5 +685,101 @@ func TestPanelAPIPullsRemoteTasks(t *testing.T) {
 	panelAPITasks(w, httptest.NewRequest("GET", "/panel/api/tasks?pull=1", nil))
 	if !strings.Contains(w.Body.String(), `"remote-one"`) {
 		t.Errorf("pulled task missing: %s", w.Body.String())
+	}
+}
+
+func TestPanelIconsAndTemplates(t *testing.T) {
+	oldDir := dir
+	defer func() { dir = oldDir }()
+	dir = t.TempDir()
+	writeTestTask(t, "20260101-ui-check", "UI <Check>", "desc", "owner/repo", "2026-01-01 00:00 UTC", []event{
+		{TS: "2026-01-01T00:00:00Z", State: "progress", Who: "neon", Note: "working", Pct: 42},
+	}, "test prompt")
+
+	reqList := httptest.NewRequest("GET", "/panel", nil)
+	reqList.Header.Set("Accept", "text/html")
+	wList := httptest.NewRecorder()
+	panelHome(wList, reqList)
+	listHTML := wList.Body.String()
+	for _, want := range []string{
+		`class="svg-sprite"`,
+		`#i-state-progress`,
+		`class="stat-tile"`,
+		`<span class="btn-label">Copy</span>`,
+		`btn.querySelector(".btn-label")`,
+		`UI &lt;Check&gt;`,
+	} {
+		if !strings.Contains(listHTML, want) {
+			t.Errorf("list HTML missing %q", want)
+		}
+	}
+
+	reqDet := httptest.NewRequest("GET", "/panel/t/20260101-ui-check", nil)
+	reqDet.SetPathValue("id", "20260101-ui-check")
+	reqDet.Header.Set("Accept", "text/html")
+	wDet := httptest.NewRecorder()
+	panelTask(wDet, reqDet)
+	detHTML := wDet.Body.String()
+	for _, want := range []string{
+		`class="svg-sprite"`,
+		`#i-state-progress`,
+		`<span class="btn-label">Copy model link</span>`,
+		`btn.querySelector(".btn-label")`,
+		`GitHub code`,
+	} {
+		if !strings.Contains(detHTML, want) {
+			t.Errorf("detail HTML missing %q", want)
+		}
+	}
+
+	wLogin := httptest.NewRecorder()
+	panelLoginForm(wLogin, "Wrong <key>.")
+	loginHTML := wLogin.Body.String()
+	for _, want := range []string{`#i-lock`, `Wrong &lt;key&gt;.`, `name="viewport"`} {
+		if !strings.Contains(loginHTML, want) {
+			t.Errorf("login HTML missing %q", want)
+		}
+	}
+	if strings.Contains(loginHTML, "<script") {
+		t.Error("login HTML must not contain script tags")
+	}
+
+	// Task page and help page: viewport + SVG icons + no script + single-pass fill escaping.
+	hexTok := "0123456789abcdef0123456789abcdef"
+	rawTask, _ := json.Marshal(task{
+		ID: "20260101-ui-check", Title: "UI <Check>", Description: "desc",
+		Token: hexTok, Created: "2026-01-01 00:00 UTC", GithubRepo: "owner/repo",
+	})
+	if err := os.WriteFile(filepath.Join(dir, "tasks", "20260101-ui-check", "task.json"), rawTask, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reqTask := httptest.NewRequest("GET", "/t/20260101-ui-check/"+hexTok+"/", nil)
+	reqTask.SetPathValue("id", "20260101-ui-check")
+	reqTask.SetPathValue("token", hexTok)
+	wTask := httptest.NewRecorder()
+	taskPage(wTask, reqTask)
+	if wTask.Code != 200 {
+		t.Fatalf("task page code = %d, want 200", wTask.Code)
+	}
+	taskHTML := wTask.Body.String()
+	for _, want := range []string{`name="viewport"`, `class="svg-sprite"`, `Model view.`, `GitHub (optional)`, `UI &lt;Check&gt;`} {
+		if !strings.Contains(taskHTML, want) {
+			t.Errorf("task page missing %q", want)
+		}
+	}
+	if strings.Contains(taskHTML, "<script") {
+		t.Error("task page must not contain script tags")
+	}
+
+	wHelp := httptest.NewRecorder()
+	helpPage(wHelp, httptest.NewRequest("GET", "/help", nil))
+	helpHTML := wHelp.Body.String()
+	for _, want := range []string{`name="viewport"`, `class="svg-sprite"`, `botlink — how it works`, `#i-lock`} {
+		if !strings.Contains(helpHTML, want) {
+			t.Errorf("help page missing %q", want)
+		}
+	}
+	if strings.Contains(helpHTML, "<script") {
+		t.Error("help page must not contain script tags")
 	}
 }

@@ -7,20 +7,21 @@
 <style>{{.CSS}}</style>
 </head>
 <body>
+{{template "icons"}}
 <div class="wrap">
   <header class="topbar">
-    <a class="back-link" href="/panel">&larr; All tasks</a>
-    <strong>Task details (for you)</strong>
+    <a class="back-link" href="/panel"><svg class="ico" aria-hidden="true"><use href="#i-arrow-left"/></svg><span>All tasks</span></a>
+    <span class="detail-crumb">Task details (for you)</span>
     <nav class="top-links">
-      <a class="link-btn" href="?format=md">Markdown</a>
-      <a class="link-btn" href="/help">Help</a>
+      <a class="link-btn" href="?format=md"><svg class="ico" aria-hidden="true"><use href="#i-markdown"/></svg><span>Markdown</span></a>
+      <a class="link-btn" href="/help"><svg class="ico" aria-hidden="true"><use href="#i-help"/></svg><span>Help</span></a>
     </nav>
   </header>
 
   <div id="delete-errors" class="alert" role="alert" hidden>
     <div class="alert-head">
-      <span id="delete-error-msg">Delete failed</span>
-      <button type="button" class="btn" id="dismiss-errors">Dismiss</button>
+      <span class="alert-title"><svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg><span id="delete-error-msg">Delete failed</span></span>
+      <button type="button" class="btn" id="dismiss-errors"><svg class="ico" aria-hidden="true"><use href="#i-x"/></svg><span>Dismiss</span></button>
     </div>
   </div>
 
@@ -28,42 +29,46 @@
     <h1>{{.Row.Title}}</h1>
     <div class="detail-meta-bar">
       <code>{{.Row.ID}}</code>
-      <span title="{{.Row.CreatedUTC}}">Created {{.Row.CreatedRel}}</span>
-      <span class="badge {{stateClass .Row.State}}">{{.Row.State}}</span>
+      <span class="meta-chip" title="{{.Row.CreatedUTC}}"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg><span>Created {{.Row.CreatedRel}}</span></span>
+      <span class="badge {{stateClass .Row.State}}"><svg class="ico" aria-hidden="true"><use href="#{{stateIcon .Row.State}}"/></svg><span>{{.Row.State}}</span></span>
       {{if ge .Row.Pct 0}}
       <span class="prog-row">
         <progress class="pbar" value="{{.Row.Pct}}" max="100"></progress>
         <span class="pct">{{.Row.Pct}}%</span>
       </span>
       {{end}}
-      {{if .Row.LastEvent}}<span title="{{.Row.LastEventUTC}}">Last event {{.Row.LastEventRel}}</span>{{end}}
+      {{if .Row.LastEvent}}<span class="meta-chip" title="{{.Row.LastEventUTC}}"><svg class="ico" aria-hidden="true"><use href="#i-events"/></svg><span>Last event {{.Row.LastEventRel}}</span></span>{{end}}
     </div>
-    {{if .Row.Description}}<p>{{.Row.Description}}</p>{{end}}
+    {{if .Row.Description}}<p class="detail-desc">{{.Row.Description}}</p>{{end}}
 
-    <h2>Model link</h2>
-    <p class="muted">Paste this into the model (Neon or Spark). It is the only thing the model needs.</p>
-    <div class="full-link-box">
-      <span class="full-link-url">{{.Row.Link}}</span>
-      <button type="button" class="btn btn-primary copy-btn" data-copy="{{.Row.Link}}">Copy model link</button>
+    <div class="link-panel link-panel-primary">
+      <h2><svg class="ico" aria-hidden="true"><use href="#i-link"/></svg><span>Model link</span></h2>
+      <p class="link-panel-desc">Paste this into the model (Neon or Spark). It is the only thing the model needs.</p>
+      <div class="full-link-box">
+        <span class="full-link-url">{{.Row.Link}}</span>
+        <button type="button" class="btn btn-primary copy-btn" data-copy="{{.Row.Link}}"><svg class="ico ico-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ico ico-check" aria-hidden="true"><use href="#i-check"/></svg><span class="btn-label">Copy model link</span></button>
+      </div>
     </div>
 
     {{if .Row.GithubRepo}}
-    <h2>GitHub code <span class="muted">(optional)</span></h2>
-    <p class="muted">A copy of this same task's code, for a model's GitHub import. Not a second task.</p>
-    <div class="full-link-box">
-      <a class="full-link-url" href="https://github.com/{{.Row.GithubRepo}}">https://github.com/{{.Row.GithubRepo}}</a>
-      <button type="button" class="btn copy-btn" data-copy="https://github.com/{{.Row.GithubRepo}}">Copy GitHub link</button>
+    <div class="link-panel">
+      <h2><svg class="ico" aria-hidden="true"><use href="#i-github"/></svg><span>GitHub code <span class="muted">(optional)</span></span></h2>
+      <p class="link-panel-desc">A copy of this same task's code, for a model's GitHub import. Not a second task.</p>
+      <div class="full-link-box">
+        <a class="full-link-url" href="https://github.com/{{.Row.GithubRepo}}">https://github.com/{{.Row.GithubRepo}}</a>
+        <button type="button" class="btn copy-btn" data-copy="https://github.com/{{.Row.GithubRepo}}"><svg class="ico ico-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ico ico-check" aria-hidden="true"><use href="#i-check"/></svg><span class="btn-label">Copy GitHub link</span></button>
+      </div>
     </div>
     {{end}}
 
     <div class="detail-actions">
-      <a class="btn" href="{{.Row.Link}}">See what the model sees</a>
-      <button type="button" class="btn btn-danger" id="delete-btn" data-id="{{.Row.ID}}">Delete task</button>
+      <a class="btn" href="{{.Row.Link}}"><svg class="ico" aria-hidden="true"><use href="#i-eye"/></svg><span>See what the model sees</span></a>
+      <button type="button" class="btn btn-danger" id="delete-btn" data-id="{{.Row.ID}}"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>Delete task</span></button>
     </div>
   </section>
 
   <section class="card">
-    <h2>Meta</h2>
+    <h2><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>Meta</span></h2>
     {{if .Meta}}
     <div class="kv-list">
       {{range $k, $v := .Meta}}
@@ -79,7 +84,7 @@
   </section>
 
   <section class="card">
-    <h2>Drafts</h2>
+    <h2><svg class="ico" aria-hidden="true"><use href="#i-drafts"/></svg><span>Drafts</span></h2>
     {{if .Drafts}}
     <div class="table-wrap">
       <table>
@@ -89,7 +94,7 @@
         <tr>
           <td>{{.Who}}</td>
           <td>{{.Count}}</td>
-          <td><a href="{{.URL}}">GET draft</a></td>
+          <td><a href="{{.URL}}"><svg class="ico" aria-hidden="true"><use href="#i-diffs"/></svg><span>GET draft</span></a></td>
         </tr>
         {{end}}
         </tbody>
@@ -101,12 +106,12 @@
   </section>
 
   <section class="card">
-    <h2>Posted diffs ({{len .Diffs}})</h2>
+    <h2><svg class="ico" aria-hidden="true"><use href="#i-diffs"/></svg><span>Posted diffs ({{len .Diffs}})</span></h2>
     {{if .Diffs}}
     <div class="kv-list">
       {{range .Diffs}}
       <div class="kv-row">
-        <a href="/t/{{$.Row.ID}}/{{$.Token}}/diff/{{.}}">{{.}}</a>
+        <a href="/t/{{$.Row.ID}}/{{$.Token}}/diff/{{.}}"><svg class="ico" aria-hidden="true"><use href="#i-diffs"/></svg><span>{{.}}</span></a>
       </div>
       {{end}}
     </div>
@@ -116,15 +121,15 @@
   </section>
 
   <section class="card">
-    <h2>Events (newest first)</h2>
+    <h2><svg class="ico" aria-hidden="true"><use href="#i-events"/></svg><span>Events (newest first)</span></h2>
     {{if .Events}}
     <div class="timeline">
       {{range .Events}}
       <div class="tl-item">
         <div class="tl-head">
-          <strong title="{{.UTC}}">{{.Rel}}</strong>
+          <span class="meta-chip" title="{{.UTC}}"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg><strong>{{.Rel}}</strong></span>
           {{if ne .Rel .UTC}}<span class="muted">({{.UTC}})</span>{{end}}
-          <span class="badge {{stateClass .State}}">{{.State}}</span>
+          <span class="badge {{stateClass .State}}"><svg class="ico" aria-hidden="true"><use href="#{{stateIcon .State}}"/></svg><span>{{.State}}</span></span>
           {{if .Who}}<span>by <strong>{{.Who}}</strong></span>{{end}}
           {{if ge .Pct 0}}<span class="pct">{{.Pct}}%</span>{{end}}
         </div>
@@ -138,7 +143,10 @@
   </section>
 
   <details id="prompt-details" class="prompt-box">
-    <summary>Prompt ({{.PromptLines}} lines)</summary>
+    <summary>
+      <span class="summary-title"><svg class="ico" aria-hidden="true"><use href="#i-prompt"/></svg><span>Prompt ({{.PromptLines}} lines)</span></span>
+      <span class="summary-toggle"><span>Toggle</span><svg class="ico" aria-hidden="true"><use href="#i-chevron"/></svg></span>
+    </summary>
     <pre>{{.Prompt}}</pre>
   </details>
 </div>
@@ -166,10 +174,17 @@
 
   function flashLabel(btn, msg) {
     if (!btn) return;
-    var orig = btn.getAttribute("data-orig") || btn.textContent;
+    var lbl = btn.querySelector(".btn-label") || btn;
+    var orig = btn.getAttribute("data-orig") || lbl.textContent;
     btn.setAttribute("data-orig", orig);
-    btn.textContent = msg;
-    setTimeout(function () { btn.textContent = orig; }, 1400);
+    lbl.textContent = msg;
+    btn.classList.add("is-copied");
+    if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(function () {
+      lbl.textContent = orig;
+      btn.classList.remove("is-copied");
+      btn._copyTimer = null;
+    }, 1400);
   }
 
   function copyText(text, btn) {

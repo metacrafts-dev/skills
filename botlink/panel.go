@@ -27,15 +27,19 @@ import (
 	"time"
 )
 
-//go:embed panel.css panel_list.html panel_detail.html
+//go:embed panel.css panel_list.html panel_detail.html panel_icons.html
 var panelFS embed.FS
 
 var (
 	panelCSSBytes, _ = panelFS.ReadFile("panel.css")
 	panelCSS         = template.CSS(panelCSSBytes)
-	panelFuncs       = template.FuncMap{"stateClass": panelStateClass}
-	panelListPage    = template.Must(template.New("panel_list.html").Funcs(panelFuncs).ParseFS(panelFS, "panel_list.html"))
-	panelDetailPage  = template.Must(template.New("panel_detail.html").Funcs(panelFuncs).ParseFS(panelFS, "panel_detail.html"))
+	panelFuncs       = template.FuncMap{
+		"stateClass": panelStateClass,
+		"stateIcon":  panelStateIcon,
+	}
+	panelListPage   = template.Must(template.New("panel_list.html").Funcs(panelFuncs).ParseFS(panelFS, "panel_list.html", "panel_icons.html"))
+	panelDetailPage = template.Must(template.New("panel_detail.html").Funcs(panelFuncs).ParseFS(panelFS, "panel_detail.html", "panel_icons.html"))
+	panelLoginPage  = template.Must(template.Must(template.New("panel_login.html").Parse(panelLoginTmpl)).ParseFS(panelFS, "panel_icons.html"))
 )
 
 var panelStatesOrder = []string{
@@ -158,27 +162,56 @@ func panelHome(w http.ResponseWriter, r *http.Request) {
 	writePanelHTML(w, http.StatusOK, b.String(), nonce)
 }
 
+const panelLoginTmpl = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>botlink panel</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+{{template "icons"}}
+<div class="login-shell">
+  <div class="login-wrap">
+    <div class="login-card">
+      <div class="login-head">
+        <span class="login-badge" aria-hidden="true"><svg class="ico ico-lg" aria-hidden="true"><use href="#i-lock"/></svg></span>
+        <div>
+          <h1>botlink panel</h1>
+          <p class="login-sub">Enter the admin key to view tasks.</p>
+        </div>
+      </div>
+      {{if .Error}}<p class="alert" role="alert"><span class="alert-title"><svg class="ico" aria-hidden="true"><use href="#i-alert"/></svg><span>{{.Error}}</span></span></p>{{end}}
+      <form method="post" action="/panel">
+        <label class="field-label" for="admin-key">Admin key</label>
+        <input id="admin-key" type="password" name="key" autocomplete="current-password" required autofocus>
+        <button class="btn btn-primary login-submit" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg><span>Open panel</span></button>
+      </form>
+      <div class="login-foot">
+        <a class="link-btn" href="/help"><svg class="ico" aria-hidden="true"><use href="#i-help"/></svg><span>Help</span></a>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>`
+
 // panelLoginForm is what an unauthenticated HTML /panel shows: a key form that
 // POSTs back to /panel (keeping the key out of URLs and proxy logs). 401, not 404.
 func panelLoginForm(w http.ResponseWriter, msg string) {
 	w.Header().Set("Vary", "Accept")
-	harden(w)
-	errHTML := ""
-	if msg != "" {
-		errHTML = `<p class="alert" role="alert">` + template.HTMLEscapeString(msg) + `</p>`
+	var b strings.Builder
+	err := panelLoginPage.Execute(&b, struct {
+		CSS   template.CSS
+		Error string
+	}{CSS: panelCSS, Error: msg})
+	if err != nil {
+		harden(w)
+		writeStr(w, http.StatusUnauthorized, "text/html; charset=utf-8", "unauthorized\n")
+		return
 	}
-	writeStr(w, http.StatusUnauthorized, "text/html; charset=utf-8", `<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>botlink panel</title>
-<style>`+string(panelCSS)+`</style></head>
-<body><div class="login-wrap"><div class="login-card">
-<h1>botlink panel</h1>`+errHTML+`
-<form method="post" action="/panel">
-<p><label>Admin key<br>
-<input type="password" name="key" autocomplete="current-password" required autofocus></label></p>
-<p><button class="btn btn-primary" type="submit">Open panel</button></p>
-</form></div></div></body></html>`)
+	writeStr(w, http.StatusUnauthorized, "text/html; charset=utf-8", b.String())
 }
 
 // panelLoginPost answers the form: right key → cookie + 303 to /panel.
@@ -886,5 +919,15 @@ func panelStateClass(state string) string {
 		return "b-run"
 	default: // created, delivered, anything unknown
 		return "b-dim"
+	}
+}
+
+// panelStateIcon maps a lifecycle state to an SVG sprite symbol id.
+func panelStateIcon(state string) string {
+	switch state {
+	case "created", "delivered", "started", "progress", "completed", "failed", "picked_up":
+		return "i-state-" + state
+	default:
+		return "i-state-unknown"
 	}
 }

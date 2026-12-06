@@ -664,34 +664,90 @@ func cmdCleanup(id string) int {
 	return 0
 }
 
-const pageTmpl = `<!doctype html><html><head><meta charset="utf-8"><title>__TITLE__ — botlink</title>
-<style>body{font-family:system-ui,sans-serif;max-width:60em;margin:2em auto;padding:0 1em}
-pre{background:#f4f4f4;padding:.7em;overflow-x:auto;white-space:pre-wrap}
-h1{font-size:1.4em} code{background:#f4f4f4;padding:.1em .3em}</style></head><body>
-<p style="background:#eef;padding:.7em"><b>Model view.</b> This page's address is the task's <b>model link</b>:
-everything needed is here.__GITHUB__</p>
-<h1>__TITLE__</h1>
-<p><b>Task:</b> <code>__ID__</code> &middot; <b>Repo:</b> <code>__REPO__</code> &middot;
+const docCSS = `:root{--bg:#f6f8fb;--surface:#fff;--surface-2:#f1f5f9;--text:#0f172a;--text-2:#334155;--muted:#475569;--border:#e2e8f0;--border-strong:#cbd5e1;--accent:#2563eb;--accent-hover:#1d4ed8;--accent-soft:rgba(37,99,235,.08);--accent-border:rgba(37,99,235,.28);--accent-fg:#fff;--code-bg:#f1f5f9;--shadow:0 1px 2px rgba(15,23,42,.04),0 1px 1px rgba(15,23,42,.03);--ring:0 0 0 3px rgba(37,99,235,.25)}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0f17;--surface:#131924;--surface-2:#1b2332;--text:#f1f5f9;--text-2:#cbd5e1;--muted:#94a3b8;--border:rgba(148,163,184,.16);--border-strong:rgba(148,163,184,.28);--accent:#60a5fa;--accent-hover:#3b82f6;--accent-soft:rgba(96,165,250,.12);--accent-border:rgba(96,165,250,.34);--accent-fg:#0b0f17;--code-bg:#1b2332;--shadow:0 1px 2px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.03);--ring:0 0 0 3px rgba(96,165,250,.3)}}
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+.svg-sprite{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}
+.ico{width:1.05em;height:1.05em;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;display:inline-block;vertical-align:-0.15em}
+a{color:var(--accent);text-decoration:none}
+a:hover{color:var(--accent-hover);text-decoration:underline}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.doc-wrap{max-width:62rem;margin:0 auto;padding:1rem .85rem 3.5rem}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:1.15rem;margin-bottom:1rem;box-shadow:var(--shadow)}
+h1{font-size:1.4rem;font-weight:700;letter-spacing:-.015em;line-height:1.25;margin:0 0 .5rem;display:flex;align-items:center;gap:.55rem;overflow-wrap:anywhere}
+h2{font-size:1.05rem;font-weight:700;letter-spacing:-.01em;margin:1.35rem 0 .5rem;display:flex;align-items:center;gap:.45rem}
+.card>h2:first-child{margin-top:0}
+h2 .ico,h1 .ico{color:var(--accent)}
+p,li{color:var(--text-2);overflow-wrap:anywhere}
+ol{padding-left:1.35rem}
+li+li{margin-top:.35rem}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+code{background:var(--code-bg);border:1px solid var(--border);padding:.1em .36em;border-radius:6px;font-size:.85em;color:var(--text);overflow-wrap:anywhere}
+pre{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:.85rem 1rem;overflow-x:auto;white-space:pre-wrap;word-break:break-word;font-size:.84rem;line-height:1.55;color:var(--text);margin:.6rem 0}
+.callout{display:flex;align-items:flex-start;gap:.6rem;background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:12px;padding:.85rem 1rem;margin-bottom:1rem;color:var(--text)}
+.callout .ico{color:var(--accent);margin-top:.15rem}
+.meta-line{font-size:.9rem;color:var(--muted);margin:.35rem 0 .75rem}
+.diff-form{display:flex;flex-direction:column;gap:.65rem;margin-top:.65rem}
+.diff-form textarea{width:100%;max-width:100%;min-height:9rem;padding:.7rem .85rem;border:1px solid var(--border-strong);border-radius:10px;background:var(--bg);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:.85rem;line-height:1.5;resize:vertical}
+.diff-form input{min-height:44px;padding:.45rem .75rem;border:1px solid var(--border-strong);border-radius:10px;background:var(--bg);color:var(--text);font-size:.92rem;max-width:100%}
+.diff-form textarea:focus,.diff-form input:focus{outline:none;border-color:var(--accent);box-shadow:var(--ring)}
+.form-row{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}
+.form-row label{display:inline-flex;align-items:center;gap:.45rem;font-size:.9rem;color:var(--text-2);font-weight:600}
+.btn,.link-btn{display:inline-flex;align-items:center;justify-content:center;gap:.42rem;min-height:44px;padding:0 .9rem;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);font-size:.88rem;font-weight:600;cursor:pointer;text-decoration:none;transition:background-color 140ms ease,border-color 140ms ease,transform 120ms ease}
+.btn:hover,.link-btn:hover{background:var(--surface-2);border-color:var(--accent);text-decoration:none}
+.btn:active,.link-btn:active{transform:scale(.97)}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+.btn-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover);color:var(--accent-fg)}
+.table-wrap{overflow-x:auto;max-width:100%;margin:.65rem 0}
+table{width:100%;border-collapse:collapse;font-size:.88rem}
+th{font-size:.76rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+td,th{border-bottom:1px solid var(--border);padding:.55rem .65rem;text-align:left;vertical-align:top}
+tr:last-child td{border-bottom:0}
+@media (min-width:720px){.doc-wrap{padding:1.5rem 1.5rem 4rem}.card{padding:1.4rem}}`
+
+const docIcons = `<svg class="svg-sprite" width="0" height="0" aria-hidden="true">
+<symbol id="i-layers" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+<symbol id="i-prompt" viewBox="0 0 24 24"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/></symbol>
+<symbol id="i-source" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></symbol>
+<symbol id="i-diffs" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/></symbol>
+<symbol id="i-model" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3"/><path d="M15 1v3"/><path d="M9 20v3"/><path d="M15 20v3"/><path d="M20 9h3"/><path d="M20 14h3"/><path d="M1 9h3"/><path d="M1 14h3"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+<symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></symbol>
+</svg>`
+
+const pageTmpl = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>__TITLE__ — botlink</title>
+<style>` + docCSS + `</style></head><body>` + docIcons + `<div class="doc-wrap">
+<div class="callout"><svg class="ico" aria-hidden="true"><use href="#i-link"/></svg><div><b>Model view.</b> This page's address is the task's <b>model link</b>:
+everything needed is here.__GITHUB__</div></div>
+<section class="card">
+<h1><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg><span>__TITLE__</span></h1>
+<p class="meta-line"><b>Task:</b> <code>__ID__</code> &middot; <b>Repo:</b> <code>__REPO__</code> &middot;
 <b>Base commit:</b> <code>__SHA__</code> &middot; created __CREATED__</p>
 <p>__DESC__</p>
-<h2>Prompt</h2><pre>__PROMPT__</pre>
-<h2>Snapshot</h2>
+<h2><svg class="ico" aria-hidden="true"><use href="#i-prompt"/></svg><span>Prompt</span></h2><pre>__PROMPT__</pre>
+<h2><svg class="ico" aria-hidden="true"><use href="#i-source"/></svg><span>Snapshot</span></h2>
 <p>Full code snapshot (repomix, plain text):
 <a href="snapshot">GET /t/__ID__/__TOKEN__/snapshot</a> (__SIZE__)</p>
-<h2>Post a diff</h2>
+</section>
+<section class="card">
+<h2><svg class="ico" aria-hidden="true"><use href="#i-diffs"/></svg><span>Post a diff</span></h2>
 <p><code>POST /t/__ID__/__TOKEN__/diffs?name=your-name</code> with the git diff as the request body
 (<code>Content-Type: text/plain</code>). If your fetcher cannot POST (e.g. Gemini/Neon), use the
 GET form instead: <code>GET /t/__ID__/__TOKEN__/submit?name=your-name&amp;diff=&lt;url-encoded git diff&gt;</code>
 (keep it under 12 KB; larger diffs: return them in chat to the person who gave you this link).
 Or use the form:</p>
-<form method="post" action="diffs">
+<form class="diff-form" method="post" action="diffs">
 <input type="hidden" name="form" value="1">
-<textarea name="patch" rows="10" cols="100" placeholder="paste git diff here"></textarea><br>
-name: <input name="name" value="bot" size="20">
-<button type="submit">Post diff</button></form>
-<h2>Posted diffs (__NDIFF__)</h2>
-__DIFFLIST__
-<h2>How to work on this task</h2>
+<textarea name="patch" rows="10" cols="100" placeholder="paste git diff here"></textarea>
+<div class="form-row"><label>name: <input name="name" value="bot" size="20"></label>
+<button class="btn btn-primary" type="submit">Post diff</button></div></form>
+<h2><svg class="ico" aria-hidden="true"><use href="#i-diffs"/></svg><span>Posted diffs (__NDIFF__)</span></h2>
+<div>__DIFFLIST__</div>
+</section>
+<section class="card">
+<h2><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg><span>How to work on this task</span></h2>
 <ol>
 <li>Download the snapshot; it is the whole repository at commit <code>__SHA__</code>. Follow the prompt above; make your changes on top of that exact code.</li>
 <li>Report status: <code>POST /t/__ID__/__TOKEN__/status</code> with JSON
@@ -718,8 +774,9 @@ Report <code>delivered</code> first, then <code>started</code>.
 Round rule: at most 30 tool calls per round; end each round with a <code>progress</code> status note,
 then stop and ask the user to reply "continue".</p>
 <p>The diff will be reviewed and merged by the repository owners.</p>
-<p><a href="/help">How botlink works — help</a></p>
-</body></html>`
+<p><a class="link-btn" href="/help"><svg class="ico" aria-hidden="true"><use href="#i-help"/></svg><span>How botlink works — help</span></a></p>
+</section>
+</div></body></html>`
 
 // fill replaces every placeholder in ONE pass so creator-controlled values can
 // never inject other placeholders (review m1).
@@ -782,20 +839,20 @@ func harden(w http.ResponseWriter) {
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
 }
 
-const helpTmpl = `<!doctype html><html><head><meta charset="utf-8"><title>botlink help</title>
-<style>body{font-family:system-ui,sans-serif;max-width:60em;margin:2em auto;padding:0 1em}
-pre{background:#f4f4f4;padding:.7em;overflow-x:auto;white-space:pre-wrap}
-h1{font-size:1.4em} code{background:#f4f4f4;padding:.1em .3em} table{border-collapse:collapse}
-td,th{border:1px solid #ccc;padding:.3em .6em;text-align:left}</style></head><body>
-<h1>botlink — how it works</h1>
+const helpTmpl = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>botlink help</title>
+<style>` + docCSS + `</style></head><body>` + docIcons + `<div class="doc-wrap">
+<section class="card">
+<h1><svg class="ico" aria-hidden="true"><use href="#i-help"/></svg><span>botlink — how it works</span></h1>
 <p>botlink hands an external coding bot one private link per task. The link shows
 the task's prompt, a full snapshot of the repository at a pinned commit, and
 collects the bot's git diff. Bots get no git access and no credentials.</p>
+</section>
 
-<h2>If you were given a link</h2>
+<section class="card">
+<h2><svg class="ico" aria-hidden="true"><use href="#i-link"/></svg><span>If you were given a link</span></h2>
 <p>A link looks like <code>/t/&lt;task-id&gt;/&lt;token&gt;</code>. With <code>BASE</code> the address
 you were given:</p>
-<table>
+<div class="table-wrap"><table>
 <tr><th>What</th><th>Call</th></tr>
 <tr><td>The task page (prompt + instructions)</td><td><code>GET BASE/</code></td></tr>
 <tr><td>The prompt alone</td><td><code>GET BASE/prompt</code></td></tr>
@@ -807,7 +864,7 @@ you were given:</p>
 <tr><td>Post your diff (body = the git diff)</td><td><code>POST BASE/diffs?name=your-name</code> with <code>Content-Type: text/plain</code></td></tr>
 <tr><td>Post your diff without POST (crawler-style fetchers: Gemini/Neon)</td><td><code>GET BASE/submit?name=your-name&amp;diff=&lt;url-encoded git diff&gt;</code> (under 12 KB)</td></tr>
 <tr><td>List posted diffs (also shown on the task page)</td><td><code>GET BASE/diffs</code></td></tr>
-</table>
+</table></div>
 <ol>
 <li>Download the snapshot — it is the repository exactly at the commit named on the task page; apply the prompt on top of that code.</li>
 <li>Report <code>delivered</code> first, then <code>started</code>; work in rounds of at most 30 tool calls; end each round with a <code>progress</code> status and ask the user to reply "continue".</li>
@@ -818,8 +875,10 @@ you were given:</p>
 <p>Through the botlink MCP server the same flow is: <code>task_status</code>, <code>apply_edits</code>,
 <code>read_snapshot_files</code>, <code>get_draft_diff</code>, <code>complete_task</code>.
 Your diff is reviewed and merged by the repository owners. Diffs must stay under 64 MB.</p>
+</section>
 
-<h2>Running Neon (MCP) and Spark (HTTP)</h2>
+<section class="card">
+<h2><svg class="ico" aria-hidden="true"><use href="#i-model"/></svg><span>Running Neon (MCP) and Spark (HTTP)</span></h2>
 <ol>
 <li>A harness creates the task (MCP <code>create_task</code>, or <code>botlink create</code>).</li>
 <li>Open <a href="/panel">/panel</a>, click the task and copy the full <b>Model link</b>
@@ -832,36 +891,43 @@ Reply <code>continue</code> after each round.</li>
 <code>wait</code> returns when the first one finishes.</li>
 <li>The harness waits, reads the diffs, reviews them, then runs <code>pickup_task</code>.</li>
 </ol>
+</section>
 
-<h2>Keys (optional, off by default)</h2>
-<table>
+<section class="card">
+<h2><svg class="ico" aria-hidden="true"><use href="#i-lock"/></svg><span>Keys (optional, off by default)</span></h2>
+<div class="table-wrap"><table>
 <tr><th>Key</th><th>Protects</th><th>When on</th></tr>
 <tr><td>access</td><td><code>/mcp</code></td><td>header <code>Authorization: Bearer KEY</code>, or connector URL <code>/mcp?key=KEY</code></td></tr>
 <tr><td>admin</td><td><code>/panel</code>, <code>/</code>, MCP <code>list_tasks</code>/<code>harvest_prs</code>/<code>delete_task</code></td><td>panel shows a key form; those tools need <code>admin_token</code></td></tr>
-</table>
+</table></div>
 <pre>sudo botlink-keys status
 sudo botlink-keys enable access|admin|both
 sudo botlink-keys disable access|admin|both
 sudo botlink-keys show        # print the keys</pre>
 <p>Model links work with either setting: the token in the link is their credential.</p>
+</section>
 
-<h2>Creating a task (server side)</h2>
+<section class="card">
+<h2><svg class="ico" aria-hidden="true"><use href="#i-source"/></svg><span>Creating a task (server side)</span></h2>
 <pre>botlink create -title "readable title" -desc "readable description" \
   -prompt prompt.md -repo /path/to/repo -sha origin/dev</pre>
 <p>The snapshot is generated from a clean clone of exactly that commit and swept
 for credential shapes; a hit aborts the create. Tasks sync between instances
 through the storage box.</p>
+</section>
 
-<h2>Other routes</h2>
-<table>
+<section class="card">
+<h2><svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg><span>Other routes</span></h2>
+<div class="table-wrap"><table>
 <tr><td><code>GET /health</code></td><td>liveness, no token</td></tr>
 <tr><td><code>GET /help</code></td><td>this page, no token</td></tr>
 <tr><td><code>GET /</code></td><td>task index (admin key, if on)</td></tr>
 <tr><td><code>GET /panel</code></td><td>task panel with full model links, sorting, and mass copy/delete (admin key, if on); bot mode returns markdown when <code>Accept</code> lacks <code>text/html</code> or <code>?format=md</code></td></tr>
 <tr><td><code>POST /panel/api/delete</code></td><td>bulk delete selected tasks (admin key, if on; requires <code>X-Botlink-Panel: 1</code>)</td></tr>
-</table>
+</table></div>
 <p>A wrong or missing task token always answers 404. Responses are never cacheable.</p>
-</body></html>`
+</section>
+</div></body></html>`
 
 func helpPage(w http.ResponseWriter, r *http.Request) {
 	writeStr(w, 200, "text/html; charset=utf-8", helpTmpl)
