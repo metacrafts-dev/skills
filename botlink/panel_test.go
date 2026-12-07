@@ -688,6 +688,23 @@ func TestPanelAPIPullsRemoteTasks(t *testing.T) {
 	}
 }
 
+func TestSyncDownCleansTempOnFailure(t *testing.T) {
+	oldDir, oldRemote := dir, remote
+	defer func() { dir, remote = oldDir, oldRemote }()
+	dir, remote = t.TempDir(), "box:botlink"
+	os.MkdirAll(filepath.Join(dir, "tasks"), 0o755)
+	bin := t.TempDir()
+	os.WriteFile(filepath.Join(bin, "rclone"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	syncDown("some-id")
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), "pull-") {
+			t.Errorf("temp dir %s left behind after failed pull", e.Name())
+		}
+	}
+}
+
 func TestPanelIconsAndTemplates(t *testing.T) {
 	oldDir := dir
 	defer func() { dir = oldDir }()

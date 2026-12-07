@@ -163,6 +163,7 @@ func syncDown(id string) {
 	switch {
 	case err != nil:
 		log.Printf("sync down %s: %v", id, err) // transient: do NOT cache the miss
+		os.RemoveAll(tmp)                       // a failed copy must not leave pull-* litter
 	case statErr == nil:
 		os.Rename(tmp, filepath.Join(dir, "tasks", id))
 	default:
