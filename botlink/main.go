@@ -894,7 +894,10 @@ Reply <code>continue</code> after each round.</li>
 <li>Running both: simplest is one task per model. On a shared task give each its own <code>who</code> name
 (drafts and diffs stay separate), but the task state follows the latest report, so the harness
 <code>wait</code> returns when the first one finishes.</li>
-<li>The harness waits, reads the diffs, reviews them, then runs <code>pickup_task</code>.</li>
+<li>The harness waits with <b>one</b> backgrounded long-poll (the <code>wait:</code> line from
+<code>create_task</code>; Claude Code: Bash <code>run_in_background</code>), re-issued only on a 408 —
+never a short re-poll loop. On exit 200: <code>get_diffs</code> → review/apply → <code>pickup_task</code>
+(marks <code>picked_up</code> and deletes the GitHub repo).</li>
 </ol>
 </section>
 

@@ -419,7 +419,7 @@ function createMrtServer(): McpServer {
           }
           lines.push(
             "",
-            "Run the wait command as a visible background job (Claude Code: Bash run_in_background). It exits when the model completes; then call get_diffs and pickup_task."
+            "Run ONE wait as a visible background job (Claude Code: Bash run_in_background) — never a short re-poll loop; re-issue only when it exits 408. When it exits 200: get_diffs, apply, then pickup_task (marks picked_up and deletes the GitHub repo)."
           );
           return textResult(lines.join("\n"));
         } finally {
@@ -731,10 +731,11 @@ function createMrtServer(): McpServer {
         url: z.string().url().describe("botlink task URL"),
         who: z.string().min(1).max(40).describe("your model name (the same one used for apply_edits)"),
         summary: z.string().min(1).max(4000).describe("short summary of the work done (becomes the completed event's note)"),
+        pct: z.number().int().min(0).max(100).default(100).describe("completion percentage recorded with the completed event (default 100)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ url, who, summary }) => {
+    async ({ url, who, summary, pct }) => {
       try {
         const taskPath = taskPathFromUrl(url);
         const s = await botlinkFetch(taskPath, `draft/submit?name=${encodeURIComponent(who)}`, { method: "POST" });
@@ -755,7 +756,7 @@ function createMrtServer(): McpServer {
         const c = await botlinkFetch(taskPath, "status", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ state: "completed", who, note: summary }),
+          body: JSON.stringify({ state: "completed", who, note: summary, pct }),
         });
         if (!c.ok) return errorResult(`status completed failed: HTTP ${c.status}${c.text ? `: ${tail(c.text, 500)}` : ""}`);
         return textResult(`${submitLine}\nstatus: ${c.text.trim()}`);

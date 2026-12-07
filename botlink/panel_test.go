@@ -188,7 +188,7 @@ func TestDeriveStatePanelView(t *testing.T) {
 		wantState string
 		wantPct   int
 	}{
-		{"completed last", []event{{State: "completed", Pct: 80}}, "completed", 80},
+		{"completed last", []event{{State: "completed", Pct: 80}}, "completed", 100}, // completion overrides a contradictory pct
 		{"progress after started", []event{{State: "started", Pct: 10}, {State: "progress", Pct: 50}}, "progress", 50},
 		{"completed after progress", []event{{State: "progress", Pct: 50}, {State: "completed", Pct: 100}}, "completed", 100},
 		{"progress without pct", []event{{State: "completed", Pct: 100}, {State: "progress", Pct: -1}}, "progress", 100},

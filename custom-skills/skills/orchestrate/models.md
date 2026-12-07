@@ -30,7 +30,7 @@ Cap is each model's **learned concurrency limit** — the saturation target duri
 
 - Dispatch: call the botlink-mcp `create_task` with source_session (this session's name), root_dir, description, model_hint (neon or spark). GitHub export is on by default: Neon reads the public repo tree through its GitHub import, and Spark uses the link and HTTP API.
 - Tell the human the link (and the GitHub repo for Neon) to paste into the model's web chat.
-- Supervise: run the wait command the tool returns as a visible background job (one curl long-poll, up to 4 h; re-run it once on a 408). Progress shows on https://botlink.bitrails.dev/panel.
+- Supervise: run the wait command the tool returns as ONE visible background job (one curl long-poll, up to 4 h; re-issue only on a 408). Never a short re-poll loop — a 90 s curl loop is the anti-pattern; the background job notifies the session when it exits. Progress shows on https://botlink.bitrails.dev/panel.
 - Neon's limit: about 40 MCP calls per chat turn. It works in rounds and the human replies "continue" between rounds. A task is stalled only when no progress event has arrived for over 1 hour.
 - On completion: get_diffs → review like any untrusted delegate diff (apply in a worktree, run the gates through the heavy wrapper) → pickup_task, which also deletes the GitHub repo.
 - Give the human the full task link (`/t/<id>/<token>/`), never a `/panel/t/` address. Running Neon and Spark together: one task per model. Both keys are off by default; toggle on vpslw with `botlink-keys` (if the access key is on, the MCP registration needs it). Full playbook: https://botlink.bitrails.dev/help.

@@ -161,14 +161,21 @@ func readEvents(id string) ([]event, error) {
 // deriveState implements the contract's States section: the state of the last
 // non-progress event, or progress if a progress event came after it; the pct
 // of the last event with pct >= 0, else -1. No events → created, -1.
+// Completion always reads as 100 (and stays 100 after picked_up): completion
+// paths post no pct, so a task last reported at 60 must not look 60% done
+// after it finishes. A failed task keeps its last reported pct.
 func deriveState(evs []event) (string, int) {
 	if len(evs) == 0 {
 		return "created", -1
 	}
 	last := -1 // index of the last non-progress event
+	sawCompleted := false
 	for i, e := range evs {
 		if e.State != "progress" {
 			last = i
+		}
+		if e.State == "completed" {
+			sawCompleted = true
 		}
 	}
 	state := "created"
@@ -186,6 +193,9 @@ func deriveState(evs []event) (string, int) {
 		if e.Pct >= 0 {
 			pct = e.Pct
 		}
+	}
+	if state == "completed" || (state == "picked_up" && sawCompleted) {
+		pct = 100
 	}
 	return state, pct
 }

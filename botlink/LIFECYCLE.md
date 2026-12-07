@@ -33,7 +33,10 @@ Every write to these files is followed by `syncUp(id, <sub>)` like the existing 
 `created` → `delivered` → `started` → (`progress`)* → `completed` | `failed` → `picked_up`.
 - `created` is written by `botlink create`. `picked_up` is set by the harness. `delivered`/`started`/`progress`/`completed`/`failed` are set by the model.
 - Current state = the state of the last event whose state is not `progress`, or `progress` if a
-  progress event came after it. Current pct = the pct of the last event with pct ≥ 0, else -1.
+  progress event came after it. Current pct = the pct of the last event with pct ≥ 0, else -1 —
+  except that a `completed` task (and a `picked_up` task that was completed) always reports pct 100
+  (completion paths post no pct, so a stale last progress value must not survive); `failed` keeps
+  its last reported pct.
 - Transitions are not enforced beyond: unknown state → 400; `picked_up` only via POST (not the GET form).
 
 ## HTTP routes (all under `/t/{id}/{token}/`, token-gated exactly like the existing routes)
@@ -100,7 +103,11 @@ apply the overlay (writes and deletes), then `git diff` (default `a/` `b/` prefi
 - `task_status(url, who, state, note?, pct?)` posts a status event.
 - `apply_edits(url, who, edits[])`.
 - `get_draft_diff(url, who)`.
-- `complete_task(url, who, summary)`: draft/submit (skipped if the draft is empty), then the `completed` status with summary as the note.
+- `complete_task(url, who, summary, pct?=100)`: draft/submit (skipped if the draft is empty), then the `completed` status with summary as the note and pct (default 100).
 - `pickup_task(url)` (harness side): `picked_up` status, then `botlink cleanup <id>` if the task has a GitHub repo.
 - `read_snapshot_files(url, paths[≤10], max_lines_each?)`: batch read.
+- **Waiting (harness side).** Right after `create_task`, run the returned `wait:` command as ONE
+  background job (up to 14400 s); re-issue only when it exits 408. Never a short re-poll loop.
+  When it exits 200: `get_diffs` → review/apply → `pickup_task` (posts `picked_up` and deletes the
+  GitHub repo).
 - **Round guidance.** It goes in the server `instructions` and at the top of the `get_task` output: web chats fail after about 40 tool calls per turn. Work in rounds of **≤ 30 calls**. First call `task_status delivered`, then `started`. Batch reads with `read_snapshot_files` and batch all of a round's edits into **one** `apply_edits`. End each round with `task_status progress` and a note "Round N: did X; next Y", then stop and tell the user "Round N done — reply continue". When finished, check with `get_draft_diff`, then `complete_task`.
