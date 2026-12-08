@@ -35,7 +35,10 @@ function normalize(s) {
     .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z?/g, "<iso>")
     .replace(/\b20\d{6}-\d{6}\b/g, "<ts>")
     .replace(/127\.0\.0\.1:\d+/g, "127.0.0.1:<port>")
-    .replace(/localhost:\d+/g, "localhost:<port>");
+    .replace(/localhost:\d+/g, "localhost:<port>")
+    // stack frames embed install paths + line numbers — environmental, not behavior
+    .replace(/\/(?:[\w.-]+\/)*node_modules\/[\w./@-]+\.js(?::\d+(?::\d+)?)?/g, "<frame>")
+    .replace(/(?:file:\/\/)?\/(?:opt|root|home|tmp|usr)\/[\w./@-]+(?::\d+(?::\d+)?)?/g, "<path>");
 }
 function stable(v) {
   // sort object keys so schema serialization is order-independent

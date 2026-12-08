@@ -78,6 +78,6 @@ test("canSendTo allowlist restricts even trusted senders", () => {
     scoped: { token: "1".repeat(32), kind: "harness", hook: "claude", trust: "privileged", canSendTo: ["opencode"] },
   }).agents;
   const scoped = reg.get("scoped");
-  assert.equal(canSend(scoped, reg.get("opencode"), openStore(fs.mkdtempSync("mesh-s-"))).ok, true);
-  assert.equal(canSend(scoped, reg.get("claude"), openStore(fs.mkdtempSync("mesh-s2-"))).ok, false);
+  assert.equal(canSend(scoped, reg.get("opencode"), openStore(fs.mkdtempSync(path.join(os.tmpdir(), "mesh-s-")))).ok, true);
+  assert.equal(canSend(scoped, reg.get("claude"), openStore(fs.mkdtempSync(path.join(os.tmpdir(), "mesh-s2-")))).ok, false);
 });

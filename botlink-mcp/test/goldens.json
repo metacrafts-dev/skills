@@ -1,6 +1,6 @@
 {
   "build": "/opt/botlink-mcp/dist",
-  "recordedAt": "2026-12-08T05:47:59.383Z",
+  "recordedAt": "2026-12-08T05:57:00.000Z",
   "cases": {
     "auth_off": {
       "initialize_serverInfo": {
@@ -722,7 +722,7 @@
       },
       "huge_body": {
         "status": 413,
-        "json": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>PayloadTooLargeError: request entity too large<br> &nbsp; &nbsp;at readStream (/opt/botlink-mcp/node_modules/raw-body/index.js:163:17)<br> &nbsp; &nbsp;at getRawBody (/opt/botlink-mcp/node_modules/raw-body/index.js:116:12)<br> &nbsp; &nbsp;at read (/opt/botlink-mcp/node_modules/body-parser/lib/read.js:134:3)<br> &nbsp; &nbsp;at jsonParser (/opt/botlink-mcp/node_modules/body-parser/lib/types/json.js:60:5)<br> &nbsp; &nbsp;at Layer.handleRequest (/opt/botlink-mcp/node_modules/router/lib/layer.js:169:33)<br> &nbsp; &nbsp;at next (/opt/botlink-mcp/node_modules/router/lib/route.js:163:13)<br> &nbsp; &nbsp;at bearerAuth (file:///opt/botlink-mcp/dist/server.js:783:16)<br> &nbsp; &nbsp;at Layer.handleRequest (/opt/botlink-mcp/node_modules/router/lib/layer.js:169:33)<br> &nbsp; &nbsp;at next (/opt/botlink-mcp/node_modules/router/lib/route.js:163:13)<br> &nbsp; &nbsp;at Route.dispatch (/opt/botlink-mcp/node_modules/router/lib/route.js:123:3)</pre>\n</body>\n</html>\n"
+        "json": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>PayloadTooLargeError: request entity too large<br> &nbsp; &nbsp;at readStream (<frame>)<br> &nbsp; &nbsp;at getRawBody (<frame>)<br> &nbsp; &nbsp;at read (<frame>)<br> &nbsp; &nbsp;at jsonParser (<frame>)<br> &nbsp; &nbsp;at Layer.handleRequest (<frame>)<br> &nbsp; &nbsp;at next (<frame>)<br> &nbsp; &nbsp;at bearerAuth (<path>)<br> &nbsp; &nbsp;at Layer.handleRequest (<frame>)<br> &nbsp; &nbsp;at next (<frame>)<br> &nbsp; &nbsp;at Route.dispatch (<frame>)</pre>\n</body>\n</html>\n"
       },
       "get_help": {
         "status": 200,
