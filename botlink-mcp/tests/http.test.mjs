@@ -155,3 +155,19 @@ test("reserved mesh paths are rejected at boot", { timeout: 20_000 }, async () =
   assert.notEqual(exited, 0, "boot fails on reserved path");
   child.kill("SIGKILL");
 });
+
+
+test("security-off: dashboard fails open; anonymous poke tools visible and usable", { timeout: 60_000 }, async (t) => {
+  const dir = bootDir();
+  const child = boot(dir, { BOTLINK_MESH_SECURITY: "off" });
+  t.after(() => child.kill("SIGTERM"));
+  assert.ok(await waitHealthy(BASE), "server healthy");
+  const st = await fetch(`${BASE}/mesh/state`);
+  assert.equal(st.status, 200, "state without any token");
+  const tools = await rpc(TOOLS);
+  assert.ok(JSON.stringify(tools.json).includes("poke_send"), "anonymous tools/list shows poke tools");
+  const send = await rpc(CALL("poke_send", { to: "opencode", text: "anon ping" }));
+  assert.equal(send.json.result.content[0].text.includes("queued for opencode"), true, "anon control works");
+  const inbox = await rpc(CALL("poke_inbox", {}), `?agent=opencode&t=${B}`);
+  assert.match(inbox.json.result.content[0].text, /anon ping/);
+});

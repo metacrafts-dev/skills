@@ -94,6 +94,9 @@ const TRUSTS: Trust[] = ["privileged", "normal", "untrusted"];
 // Built-in senders; kind "system" is never allowed from agents.json (no spoofing botlink).
 export const SYSTEM_AGENTS: AgentDef[] = [
   { name: "botlink", token: "", kind: "system", hook: "none", trust: "privileged", note: "built-in sender of completion pokes" },
+  // The anonymous door: only resolvable when BOTLINK_MESH_SECURITY=off.
+  // Non-spoofable by construction — anonymous callers are "anon", never a named agent.
+  { name: "anon", token: "", kind: "web", hook: "none", trust: "untrusted", note: "unauthenticated callers; only active with mesh security off" },
 ];
 
 export function openStore(dataDir: string, onInsert?: (row: PokeRow) => void): Store {

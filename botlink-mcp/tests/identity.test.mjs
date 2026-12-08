@@ -81,3 +81,19 @@ test("canSendTo allowlist restricts even trusted senders", () => {
   assert.equal(canSend(scoped, reg.get("opencode"), openStore(fs.mkdtempSync(path.join(os.tmpdir(), "mesh-s-")))).ok, true);
   assert.equal(canSend(scoped, reg.get("claude"), openStore(fs.mkdtempSync(path.join(os.tmpdir(), "mesh-s2-")))).ok, false);
 });
+
+
+test("security-off mode: anonymous callers act as the built-in anon agent", () => {
+  const reg = registryWith(DEF).agents;
+  const r = resolveIdentity({ headers: {}, query: {} }, reg, { anonControl: true });
+  assert.equal(r.status, "agent");
+  assert.equal(r.agent.name, "anon");
+  assert.equal(r.agent.trust, "untrusted");
+  // anon control still respects the injection ACLs: cannot wake privileged harnesses
+  const store = openStore(fs.mkdtempSync(path.join(os.tmpdir(), "mesh-anon-")));
+  assert.equal(canWake(r.agent, reg.get("claude")).ok, false);
+  // ...but may send (rate-limited as untrusted) and be replied to
+  assert.equal(canSend(r.agent, reg.get("claude"), store, { anonControl: true }).ok, true);
+  // with security ON (default) omitted creds stay anonymous, not anon
+  assert.equal(resolveIdentity({ headers: {}, query: {} }, reg).status, "anon");
+});

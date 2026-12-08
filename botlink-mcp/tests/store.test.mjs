@@ -132,7 +132,7 @@ test("registry: loads, validates entries, caches last-known-good across parse er
   fs.writeFileSync(regPath, JSON.stringify(good));
   const r1 = loadRegistry(dir);
   assert.equal(r1.error, undefined);
-  assert.equal(r1.agents.size, 3); // claude + opencode + built-in botlink
+  assert.equal(r1.agents.size, 4); // claude + opencode + built-in botlink + anon
   assert.ok(r1.agents.has("botlink"));
   assert.equal(r1.agents.get("botlink").kind, "system");
   assert.equal(r1.agents.get("claude").trust, "privileged");
@@ -141,7 +141,7 @@ test("registry: loads, validates entries, caches last-known-good across parse er
   fs.writeFileSync(regPath, "{ this is not json"); // operator mid-edit
   const r2 = loadRegistry(dir);
   assert.ok(r2.error, "parse error reported");
-  assert.equal(r2.agents.size, 3, "last-known-good registry survives");
+  assert.equal(r2.agents.size, 4, "last-known-good registry survives");
   assert.ok(r2.agents.has("claude"));
 });
 

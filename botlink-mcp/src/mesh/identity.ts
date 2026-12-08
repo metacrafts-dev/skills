@@ -32,7 +32,8 @@ function tokenFromHeaders(headers: Record<string, unknown>): string | null {
 
 export function resolveIdentity(
   req: { headers: Record<string, unknown>; query: Record<string, unknown> },
-  registry: Map<string, AgentDef>
+  registry: Map<string, AgentDef>,
+  opts?: { anonControl?: boolean }
 ): Resolved {
   const headerTok = tokenFromHeaders(req.headers ?? {});
   const qAgent = typeof req.query?.agent === "string" ? req.query.agent : null;
@@ -43,7 +44,15 @@ export function resolveIdentity(
   if (headerTok !== null) token = headerTok;
   else if (qAgent !== null || qTok !== null) token = qTok ?? "";
 
-  if (token === null) return { status: "anon" }; // genuinely no credential material
+  if (token === null) {
+    // Security-off mode: unauthenticated callers get the built-in "anon"
+    // identity (see and control with no tokens, non-spoofable, rate-limited).
+    if (opts?.anonControl) {
+      const anon = registry.get("anon");
+      if (anon) return { status: "agent", agent: anon };
+    }
+    return { status: "anon" };
+  }
   if (token.length === 0) return { status: "invalid" };
 
   // Header credential: resolve by token; a query `agent=` is TARGETING, not a
@@ -71,9 +80,12 @@ export function resolveIdentity(
 export function canSend(
   from: AgentDef,
   to: AgentDef,
-  store: Pick<Store, "pokeCountBySender">
+  store: Pick<Store, "pokeCountBySender">,
+  opts?: { anonControl?: boolean }
 ): { ok: boolean; reason?: string } {
-  if (from.kind === "web") return { ok: false, reason: "web-kind agents cannot send pokes" };
+  if (from.kind === "web" && !(opts?.anonControl && from.name === "anon")) {
+    return { ok: false, reason: "web-kind agents cannot send pokes" };
+  }
   if (to.kind === "system") return { ok: false, reason: "system agents are not poke targets" };
   if (from.canSendTo && !from.canSendTo.includes(to.name)) return { ok: false, reason: `sender is restricted to: ${from.canSendTo.join(", ")}` };
   if (from.trust === "untrusted" && store.pokeCountBySender(from.name, Date.now() - RATE_WINDOW_MS) >= UNTRUSTED_RATE_LIMIT) {

@@ -17,6 +17,7 @@ export interface MeshDeps {
   registry: Map<string, AgentDef>;
   caller: AgentDef;
   openCodeOrigin?: string;
+  securityOff?: boolean; // BOTLINK_MESH_SECURITY=off: anonymous 'anon' control enabled
 }
 
 export const POKE_TOOL_NAMES = [
@@ -82,7 +83,7 @@ export function registerMeshTools(server: McpServer, deps: MeshDeps): void {
       if (typeof text !== "string" || text.length === 0 || Buffer.byteLength(text, "utf8") > POKE_MAX) {
         return err(`poke text must be 1..${POKE_MAX} bytes`);
       }
-      const send = canSend(caller, toDef, store);
+      const send = canSend(caller, toDef, store, { anonControl: deps.securityOff });
       if (!send.ok) return err(send.reason ?? "send denied");
       const seq = store.insertPoke({ sender: caller.name, recipient: to, text, taskId: task_id ?? null });
       const row = store.getPoke(to, seq)!;
@@ -164,7 +165,7 @@ export function registerMeshTools(server: McpServer, deps: MeshDeps): void {
       }
       const target = registry.get(src.sender);
       if (!target) return err(`original sender '${src.sender}' is no longer registered — reply dead-ends`);
-      const send = canSend(caller, target, store);
+      const send = canSend(caller, target, store, { anonControl: deps.securityOff });
       if (!send.ok) return err(send.reason ?? "send denied");
       const seq = store.insertPoke({ sender: caller.name, recipient: target.name, text, taskId: src.taskId });
       const row = store.getPoke(target.name, seq)!;

@@ -50,6 +50,7 @@ const CHECKS_ROOT = process.env.BOTLINK_MCP_CHECKS_DIR ?? "/opt/botlink-mcp/chec
 const MESH_DATA_DIR = process.env.BOTLINK_MCP_DATA_DIR ?? path.join(path.dirname(CHECKS_ROOT), "mesh-data");
 const OPEN_CODE_ORIGIN = process.env.OPENCODE_ORIGIN ?? "";
 const MESH_PATH = process.env.BOTLINK_MCP_MESH_PATH ?? "/mesh";
+const MESH_SECURITY_OFF = process.env.BOTLINK_MESH_SECURITY === "off"; // explicit operator opt-in; default fail-closed
 let meshPublish: ((type: string, data: unknown) => void) | null = null;
 const meshStore = openStore(MESH_DATA_DIR, (row) => {
   notify(row.recipient, row);
@@ -133,7 +134,7 @@ function createMrtServer(mesh?: { registry: Map<string, AgentDef>; agent?: Agent
   const server = new McpServer({ name: "botlink-mcp", version: "0.1.0" }, { instructions: ROUND_GUIDANCE });
   // Mesh tools exist only for identified callers; anonymous callers never see them.
   if (mesh?.agent && mesh.registry) {
-    registerMeshTools(server, { store: meshStore, registry: mesh.registry, caller: mesh.agent, openCodeOrigin: OPEN_CODE_ORIGIN || undefined });
+    registerMeshTools(server, { store: meshStore, registry: mesh.registry, caller: mesh.agent, openCodeOrigin: OPEN_CODE_ORIGIN || undefined, securityOff: MESH_SECURITY_OFF });
   }
 
   server.registerTool(
@@ -1036,7 +1037,8 @@ function meshIdentity(req: Request, res: Response, next: NextFunction) {
   const reg = loadRegistry(MESH_DATA_DIR);
   const id = resolveIdentity(
     { headers: req.headers as Record<string, unknown>, query: (req.query ?? {}) as Record<string, unknown> },
-    reg.agents
+    reg.agents,
+    { anonControl: MESH_SECURITY_OFF }
   );
   if (id.status === "invalid") {
     res.status(401).json({ error: "Unauthorized" });
@@ -1092,6 +1094,7 @@ meshPublish = registerMeshHttp(app, {
   registry: () => loadRegistry(MESH_DATA_DIR).agents,
   adminToken: BOTLINK_ADMIN_TOKEN,
   basePath: MESH_PATH,
+  securityOff: MESH_SECURITY_OFF,
 }).publish;
 
 // Completion reconciler: one hub watches botlink's data dir (single-hub rule).

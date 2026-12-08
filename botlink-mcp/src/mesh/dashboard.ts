@@ -90,7 +90,7 @@ function render(state) {
 
 async function refresh() {
   const r = await fetch(BASE + "/state", { credentials: "same-origin" });
-  if (r.status === 403) { location.reload(); return; }
+  if (r.status === 403) { $("app").hidden = true; $("login").style.display = ""; return; }
   render(await r.json());
 }
 
@@ -118,6 +118,7 @@ function renderLatest(e) {
   if (e.lastEventId) refresh();
 }
 
+refresh().catch(() => {}); // security-off: renders without login; 403 falls back to the login form
 $("go").addEventListener("click", login);
 $("tok").addEventListener("keydown", (ev) => { if (ev.key === "Enter") login(); });
 `;

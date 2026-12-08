@@ -13,6 +13,7 @@ import { registerWaiter, wrapUntrusted } from "./wake.js";
 export const MESH_PATH_RE = /^\/mesh$|^\/mesh\/[a-z0-9._-]+$/;
 
 export interface MeshHttpDeps {
+  securityOff?: boolean; // BOTLINK_MESH_SECURITY=off: dashboard fail-open
   store: Store;
   registry: () => Map<string, AgentDef>;
   adminToken: string;
@@ -80,6 +81,9 @@ export function registerMeshHttp(app: Express, deps: MeshHttpDeps): MeshHttpHand
     return true;
   };
   const adminOk = (req: Request): boolean => {
+    // Security-off mode is an explicit operator opt-in: the dashboard fails
+    // open. Everything else (poke identity, ACLs) stays enforced.
+    if (deps.securityOff) return true;
     if (!deps.adminToken) return false; // fail-closed always
     if (sessionOk(req)) return true;
     const auth = req.headers.authorization;
