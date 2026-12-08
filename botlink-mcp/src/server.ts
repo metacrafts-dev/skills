@@ -6,6 +6,7 @@
 // /mcp and /healthz are proxied to the local botlink service, so
 // botlink.<host> serves both the web API and /mcp from one hostname.
 import crypto from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -25,6 +26,8 @@ import { isValidAgentName, loadRegistry, openStore, type AgentDef } from "./mesh
 import { resolveIdentity } from "./mesh/identity.js";
 import { linkDelegationAndPoke, registerMeshTools } from "./mesh/tools.js";
 import { notify } from "./mesh/wake.js";
+import { registerMeshHttp } from "./mesh/http.js";
+import { startReconciler } from "./mesh/reconciler.js";
 
 const PORT = Number(process.env.BOTLINK_MCP_PORT ?? 8792);
 const BEARER_TOKEN = process.env.BOTLINK_MCP_BEARER_TOKEN ?? "";
@@ -46,7 +49,20 @@ const CHECKS_ROOT = process.env.BOTLINK_MCP_CHECKS_DIR ?? "/opt/botlink-mcp/chec
 // stateless. Registry is re-read per request (last-known-good on parse errors).
 const MESH_DATA_DIR = process.env.BOTLINK_MCP_DATA_DIR ?? path.join(path.dirname(CHECKS_ROOT), "mesh-data");
 const OPEN_CODE_ORIGIN = process.env.OPENCODE_ORIGIN ?? "";
-const meshStore = openStore(MESH_DATA_DIR, (row) => notify(row.recipient, row));
+const MESH_PATH = process.env.BOTLINK_MCP_MESH_PATH ?? "/mesh";
+let meshPublish: ((type: string, data: unknown) => void) | null = null;
+const meshStore = openStore(MESH_DATA_DIR, (row) => {
+  notify(row.recipient, row);
+  meshPublish?.("poke.sent", {
+    seq: row.seq,
+    sender: row.sender,
+    recipient: row.recipient,
+    state: row.state,
+    ts: row.ts,
+    taskId: row.taskId,
+    textLen: row.text.length,
+  });
+});
 
 // Round guidance (lifecycle contract): goes in the MCP server `instructions`
 // AND at the top of every get_task output. Written as direct instructions to
@@ -1068,6 +1084,33 @@ app.post(
 app.get("/mcp", (_req, res) => res.status(405).send("Method Not Allowed"));
 app.delete("/mcp", (_req, res) => res.status(405).send("Method Not Allowed"));
 app.get("/healthz", (_req, res) => res.json({ ok: true }));
+
+// Mesh HTTP surface — registered BEFORE the catch-all botlink proxy (ordering
+// is load-bearing); throws at boot if MESH_PATH collides with reserved routes.
+meshPublish = registerMeshHttp(app, {
+  store: meshStore,
+  registry: () => loadRegistry(MESH_DATA_DIR).agents,
+  adminToken: BOTLINK_ADMIN_TOKEN,
+  basePath: MESH_PATH,
+}).publish;
+
+// Completion reconciler: one hub watches botlink's data dir (single-hub rule).
+// Deploy epoch: tasks that existed before the mesh install are never poked.
+const BOTLINK_DATA_DIR = process.env.BOTLINK_DATA_DIR ?? "/opt/botlink/data";
+try {
+  fsSync.mkdirSync(MESH_DATA_DIR, { recursive: true, mode: 0o700 });
+  const epochFile = path.join(MESH_DATA_DIR, "deploy-epoch.json");
+  let epochMs: number;
+  if (fsSync.existsSync(epochFile)) {
+    epochMs = (JSON.parse(fsSync.readFileSync(epochFile, "utf8")) as { epochMs: number }).epochMs;
+  } else {
+    epochMs = Date.now();
+    fsSync.writeFileSync(epochFile, JSON.stringify({ epochMs }), { mode: 0o600 });
+  }
+  startReconciler({ store: meshStore, dataDir: BOTLINK_DATA_DIR, epochMs, registry: () => loadRegistry(MESH_DATA_DIR).agents });
+} catch (err) {
+  console.error(`[mesh] reconciler not started: ${String(err).split("\n")[0]}`);
+}
 
 // Everything else on this hostname IS botlink (web pages, raw files, diff
 // POSTs): pipe the request to the local botlink service unchanged, so one

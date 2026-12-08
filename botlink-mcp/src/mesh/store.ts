@@ -73,6 +73,18 @@ export interface Store {
   touchPresence(agent: string, pollConn?: boolean): void;
   setStatus(agent: string, text: string): void;
   listPresence(): PresenceRow[];
+  listFeed(limit: number): FeedRow[];
+  listRecentDelegations(limit: number): DelegationRow[];
+}
+
+export interface FeedRow {
+  seq: number;
+  sender: string;
+  recipient: string;
+  state: string;
+  ts: number;
+  taskId: string | null;
+  textLen: number;
 }
 
 const KINDS: AgentKind[] = ["harness", "remote", "web", "human", "system"];
@@ -218,6 +230,32 @@ export function openStore(dataDir: string, onInsert?: (row: PokeRow) => void): S
         lastSeenMs: r.last_seen_ms as number,
         pollConn: Number(r.poll_conn),
         status: (r.status as string | null) ?? null,
+      }));
+    },
+    // Admin dashboard only: metadata, never poke text, never task tokens.
+    listFeed(limit) {
+      const rows = db
+        .prepare("SELECT seq, sender, recipient, state, ts, task_id, length(text) AS text_len FROM pokes ORDER BY seq DESC LIMIT ?")
+        .all(Math.max(1, Math.min(500, limit))) as unknown as Record<string, unknown>[];
+      return rows.map((r) => ({
+        seq: r.seq as number,
+        sender: r.sender as string,
+        recipient: r.recipient as string,
+        state: r.state as string,
+        ts: r.ts as number,
+        taskId: (r.task_id as string | null) ?? null,
+        textLen: Number(r.text_len ?? 0),
+      }));
+    },
+    listRecentDelegations(limit) {
+      const rows = db.prepare("SELECT * FROM delegations ORDER BY ts DESC LIMIT ?").all(Math.max(1, Math.min(500, limit))) as unknown as Record<string, unknown>[];
+      return rows.map((r) => ({
+        taskId: r.task_id as string,
+        createdBy: r.created_by as string,
+        recipient: (r.recipient as string | null) ?? null,
+        title: r.title as string,
+        state: r.state as DelegationRow["state"],
+        ts: r.ts as number,
       }));
     },
   };
