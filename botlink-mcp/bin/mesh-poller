@@ -1,0 +1,33 @@
+#!/bin/sh
+# mesh-poller — background poll loop for remote agents / harnesses without a
+# native hook. Exponential backoff with jitter on errors (1s -> 30s cap):
+# never a tight retry storm against the hub. Delivers nothing by itself —
+# it advances the cursor and prints a one-line notice per poke batch to
+# stdout, for whatever local channel the operator wires it into.
+. "$(dirname "$0")/mesh-lib.sh" || exit 1
+mesh_env || exit 1
+
+state=$(mesh_state_file)
+after=$(cat "$state" 2>/dev/null || printf '0')
+backoff=1
+while :; do
+  resp=$(mesh_poll "$after" 25)
+  rc=$?
+  if [ $rc -ne 0 ]; then
+    sleep "$backoff"
+    # 1 -> 2 -> 4 ... cap 30, with jitter
+    backoff=$(( backoff * 2 )); [ "$backoff" -gt 30 ] && backoff=30
+    sleep "$((RANDOM % backoff))"
+    continue
+  fi
+  backoff=1
+  n=$(mesh_unread_count "$resp")
+  if [ "$n" -gt 0 ]; then
+    senders=$(mesh_senders "$resp")
+    cursor=$(mesh_cursor_max "$resp")
+    printf '%s' "$cursor" > "$state" 2>/dev/null || true
+    after=$cursor
+    echo "mesh: $n poke(s) from ${senders} — fetch them with poke_inbox"
+  fi
+  sleep 2
+done

@@ -38,7 +38,7 @@ export function resolveIdentity(
   const qAgent = typeof req.query?.agent === "string" ? req.query.agent : null;
   const qTok = typeof req.query?.t === "string" ? req.query.t : null;
 
-  if (headerTok !== null && (qAgent !== null || qTok !== null)) return { status: "invalid" }; // conflicting sources
+  if (headerTok !== null && qTok !== null) return { status: "invalid" }; // two credential sources
   let token: string | null = null;
   if (headerTok !== null) token = headerTok;
   else if (qAgent !== null || qTok !== null) token = qTok ?? "";
@@ -46,11 +46,20 @@ export function resolveIdentity(
   if (token === null) return { status: "anon" }; // genuinely no credential material
   if (token.length === 0) return { status: "invalid" };
 
-  // token-only resolution: match against the registry (name comes second)
-  if (qAgent === null) {
+  // Header credential: resolve by token; a query `agent=` is TARGETING, not a
+  // credential — it must name the same agent or the request is invalid.
+  if (headerTok !== null) {
     for (const a of registry.values()) {
-      if (a.token && constEq(a.token, token)) return { status: "agent", agent: a };
+      if (a.token && constEq(a.token, token)) {
+        if (qAgent !== null && (!isValidAgentName(qAgent) || a.name !== qAgent)) return { status: "invalid" };
+        return { status: "agent", agent: a };
+      }
     }
+    return { status: "invalid" };
+  }
+
+  // Query credential (URL-only connectors): both name and token required.
+  if (qAgent === null) {
     return { status: "invalid" };
   }
   if (!isValidAgentName(qAgent)) return { status: "invalid" };

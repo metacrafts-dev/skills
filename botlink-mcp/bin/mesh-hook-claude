@@ -1,0 +1,28 @@
+#!/bin/sh
+# mesh-hook-claude — Claude Code Stop-hook: instant cache check (NO long-poll
+# in hook paths; a poke arriving mid-turn surfaces at the NEXT boundary).
+# Loop guards (reviewed blockers): stop_hook_active => never block; a poke
+# blocks at most once (cursor advances only when we emitted a block).
+. "$(dirname "$0")/mesh-lib.sh" || exit 0
+
+stdin=$(cat)
+# Claude Code sets stop_hook_active true during a Stop-hook continuation:
+# blocking again there risks the 8-block override killing the hook entirely.
+if printf '%s' "$stdin" | jq -e 'select(.stop_hook_active == true)' >/dev/null 2>&1; then
+  exit 0
+fi
+
+mesh_env || exit 0
+state=$(mesh_state_file)
+after=$(cat "$state" 2>/dev/null || printf '0')
+resp=$(mesh_poll "$after" 0) || exit 0                       # hub down -> fail open, silent
+n=$(mesh_unread_count "$resp")
+[ "$n" -gt 0 ] || exit 0
+
+senders=$(mesh_senders "$resp")
+cursor=$(mesh_cursor_max "$resp")
+printf '%s' "$cursor" > "$state" 2>/dev/null || true          # at-most-once per poke
+# Sender names + count only; poke text NEVER enters the hook (jq -n --arg,
+# never shell interpolation).
+jq -n --arg r "Mesh pokes waiting from: ${senders} (${n} unread). Call poke_inbox now and act on them, then poke_ack." \
+  '{decision: "block", reason: $r}'

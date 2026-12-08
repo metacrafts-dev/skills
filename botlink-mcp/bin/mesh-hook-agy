@@ -1,0 +1,24 @@
+#!/bin/sh
+# mesh-hook-agy — Antigravity CLI Stop hook. agy's contract differs from
+# Claude's ({"decision":"continue"} + reason; SessionStart uses injectSteps,
+# protojson-strict): same instant-cache-check discipline, same loop guard
+# (agy fails open after 30s handlers — wait_s is always 0 here).
+. "$(dirname "$0")/mesh-lib.sh" || exit 0
+
+stdin=$(cat)
+if printf '%s' "$stdin" | jq -e 'select(.continuationActive == true)' >/dev/null 2>&1; then
+  exit 0
+fi
+
+mesh_env || exit 0
+state=$(mesh_state_file)
+after=$(cat "$state" 2>/dev/null || printf '0')
+resp=$(mesh_poll "$after" 0) || exit 0
+n=$(mesh_unread_count "$resp")
+[ "$n" -gt 0 ] || exit 0
+
+senders=$(mesh_senders "$resp")
+cursor=$(mesh_cursor_max "$resp")
+printf '%s' "$cursor" > "$state" 2>/dev/null || true
+jq -n --arg r "Mesh pokes waiting from: ${senders} (${n} unread). Call poke_inbox now and act on them, then poke_ack." \
+  '{decision: "continue", reason: $r}'
