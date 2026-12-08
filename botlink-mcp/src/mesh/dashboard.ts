@@ -16,12 +16,13 @@ h1 { font-size: 16px; margin: 0 0 4px; } h2 { font-size: 13px; margin: 18px 0 6p
 .muted { color: #6e7681; }
 `;
 
-export const DASHBOARD_HTML = `<!doctype html>
+export function DASHBOARD_HTML(base: string): string {
+  return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>botlink mesh</title>
-<link rel="stylesheet" href="app.css">
-<script src="app.js" defer></script>
+<link rel="stylesheet" href="${base}/app.css">
+<script src="${base}/app.js" defer></script>
 </head><body>
 <div id="login">
   <h1>botlink mesh</h1>
@@ -38,6 +39,7 @@ export const DASHBOARD_HTML = `<!doctype html>
 </div>
 </body></html>
 `;
+}
 
 // base is injected by http.ts so an operator-rename of the mesh path keeps working.
 export function DASHBOARD_JS(base: string): string {

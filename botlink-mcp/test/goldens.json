@@ -1,6 +1,6 @@
 {
-  "build": "/root/.cache/tmp/mesh-work/wt/botlink-mcp/dist",
-  "recordedAt": "2026-12-08T06:11:05.817Z",
+  "build": "/root/workspace/projects/skills/botlink-mcp/dist",
+  "recordedAt": "2026-12-08T19:30:51.179Z",
   "cases": {
     "auth_off": {
       "initialize_serverInfo": {
@@ -19,6 +19,13 @@
         "harvest_prs",
         "list_tasks",
         "pickup_task",
+        "poke_ack",
+        "poke_agents",
+        "poke_inbox",
+        "poke_reply",
+        "poke_send",
+        "poke_status",
+        "poke_wait",
         "post_diff",
         "read_raw_chunk",
         "read_snapshot_file",
@@ -28,6 +35,146 @@
         "task_status"
       ],
       "tool_schemas": {
+        "poke_send": {
+          "description": "Send a poke (message or task hand-off) to a named mesh agent. Delivery is by recipient capability and the result says honestly what happened (woken via push / surfaced at next boundary / stored).",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "task_id": {
+                "description": "related botlink task id, if any",
+                "type": "string"
+              },
+              "text": {
+                "description": "message body, <= 8 KB",
+                "maxLength": 8192,
+                "type": "string"
+              },
+              "to": {
+                "description": "recipient agent name (see poke_agents)",
+                "type": "string"
+              }
+            },
+            "required": [
+              "to",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "poke_inbox": {
+          "description": "Peek at your inbox (does NOT mark anything read — ack with poke_ack after acting). Also returns my_pending: delegations you created that are still open, so a restarted session can recheck what it sent.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "default": 0,
+                "description": "return pokes with seq > after (cursor)",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limit": {
+                "default": 20,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "unread_only": {
+                "default": true,
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "poke_ack": {
+          "description": "Mark pokes handled (the only way a poke leaves your unread set). Pass the seq numbers.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "ids": {
+                "items": {
+                  "type": "integer"
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "ids"
+            ],
+            "type": "object"
+          }
+        },
+        "poke_reply": {
+          "description": "Reply to a poke in your inbox; routed to the original sender. botlink system pokes cannot be replied to.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "poke_id": {
+                "type": "integer"
+              },
+              "text": {
+                "maxLength": 8192,
+                "type": "string"
+              }
+            },
+            "required": [
+              "poke_id",
+              "text"
+            ],
+            "type": "object"
+          }
+        },
+        "poke_wait": {
+          "description": "Long-poll your inbox for new pokes (peek-only, never marks read). Default 25s, max 45s — inside MCP client timeouts. Returns immediately when a matching poke arrives.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "description": "only wait for pokes from this sender",
+                "type": "string"
+              },
+              "timeout_s": {
+                "default": 25,
+                "maximum": 45,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "poke_agents": {
+          "description": "The roster of agents this hub encompasses: kind, wake class, liveness (polling_now / recently_seen / offline), and their pending delegation counts.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          }
+        },
+        "poke_status": {
+          "description": "Self-report what you are doing now (<= 200 chars); shown on the mesh dashboard next to your name.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "maxLength": 200,
+                "type": "string"
+              }
+            },
+            "required": [
+              "text"
+            ],
+            "type": "object"
+          }
+        },
         "get_task": {
           "description": "Fetches a botlink task URL, returns the round guidance, prompt.md and an indexed manifest of files in snapshot.txt. Batch your file reads with read_snapshot_files (up to 10 files per call).",
           "schema": {

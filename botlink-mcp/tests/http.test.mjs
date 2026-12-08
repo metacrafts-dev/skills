@@ -71,7 +71,7 @@ const Q = `?agent=claude&t=${A}`;
 
 test("mesh http: visibility, login, state, events, poll cursor, reserved-path guard", { timeout: 60_000 }, async (t) => {
   const dir = bootDir();
-  const child = boot(dir);
+  const child = boot(dir, { BOTLINK_MESH_SECURITY: "on" }); // explicit lockout
   t.after(() => child.kill("SIGTERM"));
   assert.ok(await waitHealthy(BASE), "server healthy");
 
@@ -159,7 +159,7 @@ test("reserved mesh paths are rejected at boot", { timeout: 20_000 }, async () =
 
 test("security-off: dashboard fails open; anonymous poke tools visible and usable", { timeout: 60_000 }, async (t) => {
   const dir = bootDir();
-  const child = boot(dir, { BOTLINK_MESH_SECURITY: "off" });
+  const child = boot(dir); // NO env: proves the DEFAULT is open (operator decision)
   t.after(() => child.kill("SIGTERM"));
   assert.ok(await waitHealthy(BASE), "server healthy");
   const st = await fetch(`${BASE}/mesh/state`);

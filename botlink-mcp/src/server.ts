@@ -50,7 +50,7 @@ const CHECKS_ROOT = process.env.BOTLINK_MCP_CHECKS_DIR ?? "/opt/botlink-mcp/chec
 const MESH_DATA_DIR = process.env.BOTLINK_MCP_DATA_DIR ?? path.join(path.dirname(CHECKS_ROOT), "mesh-data");
 const OPEN_CODE_ORIGIN = process.env.OPENCODE_ORIGIN ?? "";
 const MESH_PATH = process.env.BOTLINK_MCP_MESH_PATH ?? "/mesh";
-const MESH_SECURITY_OFF = process.env.BOTLINK_MESH_SECURITY === "off"; // explicit operator opt-in; default fail-closed
+const MESH_SECURITY_OFF = process.env.BOTLINK_MESH_SECURITY !== "on"; // open by default (operator decision); BOTLINK_MESH_SECURITY=on re-locks
 let meshPublish: ((type: string, data: unknown) => void) | null = null;
 const meshStore = openStore(MESH_DATA_DIR, (row) => {
   notify(row.recipient, row);
