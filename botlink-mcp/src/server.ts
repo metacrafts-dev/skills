@@ -8,6 +8,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import http from "node:http";
+import path from "node:path";
 import { execFile } from "node:child_process";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { z } from "zod";
@@ -20,6 +21,10 @@ import {
   searchSnapshot,
   taskPathFromUrl,
 } from "./repomix-index.js";
+import { isValidAgentName, loadRegistry, openStore, type AgentDef } from "./mesh/store.js";
+import { resolveIdentity } from "./mesh/identity.js";
+import { linkDelegationAndPoke, registerMeshTools } from "./mesh/tools.js";
+import { notify } from "./mesh/wake.js";
 
 const PORT = Number(process.env.BOTLINK_MCP_PORT ?? 8792);
 const BEARER_TOKEN = process.env.BOTLINK_MCP_BEARER_TOKEN ?? "";
@@ -35,6 +40,13 @@ const ADMIN_ARG = z.string().optional().describe("botlink admin token; only need
 // run_checks resolve <repo_root>/<repo-name> from the task metadata).
 const REPO_ROOT = process.env.BOTLINK_MCP_REPO_ROOT ?? "/root/workspace/projects";
 const CHECKS_ROOT = process.env.BOTLINK_MCP_CHECKS_DIR ?? "/opt/botlink-mcp/checks";
+
+// ---- mesh (poke messaging) -----------------------------------------------
+// One store for the whole process; the server itself stays per-request
+// stateless. Registry is re-read per request (last-known-good on parse errors).
+const MESH_DATA_DIR = process.env.BOTLINK_MCP_DATA_DIR ?? path.join(path.dirname(CHECKS_ROOT), "mesh-data");
+const OPEN_CODE_ORIGIN = process.env.OPENCODE_ORIGIN ?? "";
+const meshStore = openStore(MESH_DATA_DIR, (row) => notify(row.recipient, row));
 
 // Round guidance (lifecycle contract): goes in the MCP server `instructions`
 // AND at the top of every get_task output. Written as direct instructions to
@@ -101,8 +113,12 @@ function errorResult(err: unknown) {
 // recreates the flag per request and so never guards anything — a live bug).
 let checksBusy = false;
 
-function createMrtServer(): McpServer {
+function createMrtServer(mesh?: { registry: Map<string, AgentDef>; agent?: AgentDef }): McpServer {
   const server = new McpServer({ name: "botlink-mcp", version: "0.1.0" }, { instructions: ROUND_GUIDANCE });
+  // Mesh tools exist only for identified callers; anonymous callers never see them.
+  if (mesh?.agent && mesh.registry) {
+    registerMeshTools(server, { store: meshStore, registry: mesh.registry, caller: mesh.agent, openCodeOrigin: OPEN_CODE_ORIGIN || undefined });
+  }
 
   server.registerTool(
     "get_task",
@@ -373,11 +389,25 @@ function createMrtServer(): McpServer {
         root_dir: z.string().min(1).describe("project root dir for the task (stored in meta.json)"),
         model_hint: z.string().default("").describe("optional hint about the target model (stored in meta.json)"),
         github: z.boolean().default(true).describe("also publish the short-lived GitHub export repo (default true)"),
+        to: z
+          .string()
+          .optional()
+          .describe("delegate to a named mesh agent: validated BEFORE creation, records the delegation, pokes them the task link (identified callers only)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ title, desc, prompt, repo, sha, source_session, root_dir, model_hint, github }) => {
+    async ({ title, desc, prompt, repo, sha, source_session, root_dir, model_hint, github, to }) => {
       try {
+        // Delegate validation happens BEFORE anything expensive: no orphaned
+        // tasks or GitHub export repos on a typo'd recipient.
+        let toDef: AgentDef | undefined;
+        if (to !== undefined) {
+          if (!mesh?.agent) return errorResult("poke delegation needs an identified caller (no agent token)");
+          if (!isValidAgentName(to)) return errorResult(`invalid recipient '${to}'`);
+          toDef = mesh.registry.get(to);
+          if (!toDef) return errorResult(`unknown recipient '${to}' (see poke_agents)`);
+          if (toDef.kind === "system") return errorResult("system agents are not delegation targets");
+        }
         const abs = repo.startsWith("/") ? repo : `${REPO_ROOT}/${repo}`;
         const hasOrigin = await run("git", ["-C", abs, "remote", "get-url", "origin"]);
         if (hasOrigin.code === 0) {
@@ -413,6 +443,17 @@ function createMrtServer(): McpServer {
           if (!id || !link) return textResult(norm(out)); // unrecognized output: surface it raw, links normalized
           const lines = ["# Task created", `- task id: ${id}`, `- link: ${norm(link)}`];
           if (githubUrl) lines.push(`- github: ${norm(githubUrl)}`);
+          if (to !== undefined && mesh?.agent && toDef) {
+            lines.push(
+              `- poke: ${await linkDelegationAndPoke(
+                { store: meshStore, registry: mesh.registry, caller: mesh.agent, openCodeOrigin: OPEN_CODE_ORIGIN || undefined },
+                to,
+                id,
+                norm(link),
+                title
+              )}`
+            );
+          }
           if (waitCmd) {
             lines.push(`- wait: ${waitCmd}`);
           } else {
@@ -972,9 +1013,27 @@ function ensureAcceptHeader(req: Request, _res: Response, next: NextFunction) {
 
 const app = express();
 
+// Mesh identity: fail-closed. Any credential material that does not resolve
+// is a 401 — only *omitted* credentials fall through as anonymous. (Query
+// params are read here, before express.json consumes nothing for GETs.)
+function meshIdentity(req: Request, res: Response, next: NextFunction) {
+  const reg = loadRegistry(MESH_DATA_DIR);
+  const id = resolveIdentity(
+    { headers: req.headers as Record<string, unknown>, query: (req.query ?? {}) as Record<string, unknown> },
+    reg.agents
+  );
+  if (id.status === "invalid") {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  res.locals.mesh = { registry: reg.agents, agent: id.status === "agent" ? id.agent : undefined };
+  next();
+}
+
 app.post(
   "/mcp",
   bearerAuth,
+  meshIdentity,
   // The lifecycle contract allows 16 MB per POST edits request; the whole
   // JSON-RPC body has to fit through this parser. Scoped to /mcp (after
   // auth): proxied botlink routes keep their bodies streaming untouched.
@@ -982,7 +1041,7 @@ app.post(
   ensureAcceptHeader,
   async (req, res) => {
     // Stateless: one server+transport per request, cleaned up on close.
-    const server = createMrtServer();
+    const server = createMrtServer(res.locals.mesh as { registry: Map<string, AgentDef>; agent?: AgentDef } | undefined);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

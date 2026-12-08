@@ -49,6 +49,7 @@ export interface PresenceRow {
   agent: string;
   lastSeenMs: number;
   pollConn: number;
+  status: string | null;
 }
 export interface ListOpts {
   unreadOnly?: boolean;
@@ -67,8 +68,10 @@ export interface Store {
   getDelegation(taskId: string): DelegationRow | undefined;
   setDelegationState(taskId: string, state: DelegationRow["state"]): void;
   listOpenDelegationsCreatedBy(agent: string): DelegationRow[];
+  countOpenDelegationsByRecipient(agent: string): number;
   seenCompletion(key: string, kind?: string): boolean;
   touchPresence(agent: string, pollConn?: boolean): void;
+  setStatus(agent: string, text: string): void;
   listPresence(): PresenceRow[];
 }
 
@@ -81,7 +84,7 @@ export const SYSTEM_AGENTS: AgentDef[] = [
   { name: "botlink", token: "", kind: "system", hook: "none", trust: "privileged", note: "built-in sender of completion pokes" },
 ];
 
-export function openStore(dataDir: string): Store {
+export function openStore(dataDir: string, onInsert?: (row: PokeRow) => void): Store {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(dataDir, "mesh.db"));
   db.exec("PRAGMA journal_mode = WAL");
@@ -96,7 +99,7 @@ export function openStore(dataDir: string): Store {
     CREATE TABLE IF NOT EXISTS completions(
       seen_key TEXT PRIMARY KEY, kind TEXT NOT NULL, ts INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS presence(
-      agent TEXT PRIMARY KEY, last_seen_ms INTEGER NOT NULL, poll_conn INTEGER NOT NULL DEFAULT 0);
+      agent TEXT PRIMARY KEY, last_seen_ms INTEGER NOT NULL, poll_conn INTEGER NOT NULL DEFAULT 0, status TEXT);
     CREATE INDEX IF NOT EXISTS pokes_recipient ON pokes(recipient, seq);
   `);
   const now = () => Date.now();
@@ -118,7 +121,10 @@ export function openStore(dataDir: string): Store {
       const r = db
         .prepare("INSERT INTO pokes(sender, recipient, text, task_id, state, ts) VALUES(?, ?, ?, ?, 'unread', ?)")
         .run(p.sender, p.recipient, p.text, p.taskId ?? null, now());
-      return Number(r.lastInsertRowid);
+      const seq = Number(r.lastInsertRowid);
+      // Single choke point for wake-ups: no insert path can forget to notify.
+      if (onInsert) onInsert({ seq, sender: p.sender, recipient: p.recipient, text: p.text, taskId: p.taskId ?? null, state: "unread", ts: Date.now() });
+      return seq;
     },
     listPokes(agent, o = {}) {
       const after = o.after ?? 0;
@@ -185,19 +191,34 @@ export function openStore(dataDir: string): Store {
         ts: r.ts as number,
       }));
     },
+    countOpenDelegationsByRecipient(agent) {
+      const r = db.prepare("SELECT COUNT(*) AS n FROM delegations WHERE recipient = ? AND state = 'open'").get(agent) as { n: number };
+      return Number(r.n);
+    },
     seenCompletion(key, kind = "patch") {
       const r = db.prepare("INSERT OR IGNORE INTO completions(seen_key, kind, ts) VALUES(?, ?, ?)").run(key, kind, now());
       return Number(r.changes) === 1;
     },
     touchPresence(agent, pollConn = false) {
       db.prepare(
-        `INSERT INTO presence(agent, last_seen_ms, poll_conn) VALUES(?, ?, ?)
+        `INSERT INTO presence(agent, last_seen_ms, poll_conn, status) VALUES(?, ?, ?, NULL)
          ON CONFLICT(agent) DO UPDATE SET last_seen_ms = excluded.last_seen_ms, poll_conn = excluded.poll_conn`
       ).run(agent, now(), pollConn ? 1 : 0);
     },
+    setStatus(agent, text) {
+      db.prepare(
+        `INSERT INTO presence(agent, last_seen_ms, poll_conn, status) VALUES(?, ?, 0, ?)
+         ON CONFLICT(agent) DO UPDATE SET last_seen_ms = excluded.last_seen_ms, status = excluded.status`
+      ).run(agent, now(), text.slice(0, 200));
+    },
     listPresence() {
       const rows = db.prepare("SELECT * FROM presence").all() as unknown as Record<string, unknown>[];
-      return rows.map((r) => ({ agent: r.agent as string, lastSeenMs: r.last_seen_ms as number, pollConn: Number(r.poll_conn) }));
+      return rows.map((r) => ({
+        agent: r.agent as string,
+        lastSeenMs: r.last_seen_ms as number,
+        pollConn: Number(r.poll_conn),
+        status: (r.status as string | null) ?? null,
+      }));
     },
   };
 }
