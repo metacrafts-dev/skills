@@ -95,7 +95,10 @@ export function registerMeshHttp(app: Express, deps: MeshHttpDeps): MeshHttpHand
   };
 
   const harden = (res: Response) => {
-    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; connect-src 'self' https://static.cloudflareinsights.com; img-src 'self' https://static.cloudflareinsights.com data:"
+    );
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Frame-Options", "DENY");
