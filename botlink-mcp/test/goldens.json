@@ -1,0 +1,1645 @@
+{
+  "build": "/opt/botlink-mcp/dist",
+  "recordedAt": "2026-12-08T05:47:59.383Z",
+  "cases": {
+    "auth_off": {
+      "initialize_serverInfo": {
+        "name": "botlink-mcp",
+        "version": "0.1.0"
+      },
+      "instructions": "Web chats fail after about 40 tool calls per turn: work in rounds of at most 30 tool calls.\n- First call task_status with state=delivered, then state=started.\n- Batch reads with read_snapshot_files (up to 10 files in one call) instead of repeated read_snapshot_file calls.\n- Batch ALL of a round's edits into ONE apply_edits call.\n- End each round with task_status state=progress and a note like \"Round N: did X; next Y\", then stop and tell the user \"Round N done — reply continue\".\n- When finished, check your work with get_draft_diff, then call complete_task with a short summary.",
+      "tool_names": [
+        "apply_edits",
+        "complete_task",
+        "create_task",
+        "delete_task",
+        "get_diffs",
+        "get_draft_diff",
+        "get_task",
+        "harvest_prs",
+        "list_tasks",
+        "pickup_task",
+        "post_diff",
+        "read_raw_chunk",
+        "read_snapshot_file",
+        "read_snapshot_files",
+        "run_checks",
+        "search_snapshot",
+        "task_status"
+      ],
+      "tool_schemas": {
+        "get_task": {
+          "description": "Fetches a botlink task URL, returns the round guidance, prompt.md and an indexed manifest of files in snapshot.txt. Batch your file reads with read_snapshot_files (up to 10 files per call).",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "force_refresh": {
+                "default": false,
+                "type": "boolean"
+              },
+              "include_prompt": {
+                "default": true,
+                "type": "boolean"
+              },
+              "manifest_limit": {
+                "default": 250,
+                "maximum": 500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "manifest_offset": {
+                "default": 0,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "path_prefix": {
+                "description": "Filter the file manifest by path prefix",
+                "type": "string"
+              },
+              "url": {
+                "description": "botlink task URL (https://botlink.bitrails.dev/t/<id>/<token>/)",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "search_snapshot": {
+          "description": "Searches indexed files inside snapshot.txt for a substring or regex; returns matches with line numbers and context. Batch the follow-up reads with read_snapshot_files (up to 10 files per call).",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "case_sensitive": {
+                "default": false,
+                "type": "boolean"
+              },
+              "context_lines": {
+                "default": 1,
+                "maximum": 5,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "is_regex": {
+                "default": false,
+                "type": "boolean"
+              },
+              "max_results": {
+                "default": 30,
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path_prefix": {
+                "description": "Limit search to files starting with this path",
+                "type": "string"
+              },
+              "pattern": {
+                "description": "Substring or regex pattern",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "pattern"
+            ],
+            "type": "object"
+          }
+        },
+        "read_snapshot_file": {
+          "description": "Reads a specific file (or line range) from snapshot.txt using the repomix manifest index. Prefer read_snapshot_files to batch up to 10 files in one call.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "end_line": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max_chars": {
+                "default": 40000,
+                "maximum": 80000,
+                "minimum": 1000,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Exact relative file path from the manifest",
+                "minLength": 1,
+                "type": "string"
+              },
+              "start_line": {
+                "default": 1,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "read_raw_chunk": {
+          "description": "Reads a raw byte range from prompt.md or snapshot.txt for pagination or non-repomix dumps.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "file": {
+                "enum": [
+                  "prompt.md",
+                  "snapshot.txt"
+                ],
+                "type": "string"
+              },
+              "max_bytes": {
+                "default": 32768,
+                "maximum": 65536,
+                "minimum": 1024,
+                "type": "integer"
+              },
+              "offset_bytes": {
+                "default": 0,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "file"
+            ],
+            "type": "object"
+          }
+        },
+        "read_snapshot_files": {
+          "description": "Batch read: up to 10 snapshot files in ONE call — prefer this over repeated read_snapshot_file calls. One combined text block with an even per-file budget; per file it states whether it was truncated and the next_start_line.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "max_lines_each": {
+                "default": 400,
+                "description": "max lines per file (default 400)",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "paths": {
+                "description": "up to 10 file paths in one call",
+                "items": {
+                  "description": "exact relative file path from the manifest",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "minItems": 1,
+                "type": "array"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "paths"
+            ],
+            "type": "object"
+          }
+        },
+        "create_task": {
+          "description": "Creates a botlink task from a repository ON THIS HOST: snapshot via repomix at a pinned commit, secret-swept, plus the short-lived GitHub export repo (github defaults to true). HARNESS-side: returns the task id, the public link, the GitHub repo URL and the wait command to run as a visible background job.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "desc": {
+                "default": "",
+                "description": "readable description",
+                "type": "string"
+              },
+              "github": {
+                "default": true,
+                "description": "also publish the short-lived GitHub export repo (default true)",
+                "type": "boolean"
+              },
+              "model_hint": {
+                "default": "",
+                "description": "optional hint about the target model (stored in meta.json)",
+                "type": "string"
+              },
+              "prompt": {
+                "description": "full prompt text for the bot",
+                "minLength": 1,
+                "type": "string"
+              },
+              "repo": {
+                "description": "repository name under BOTLINK_MCP_REPO_ROOT or an absolute path on this host",
+                "minLength": 1,
+                "type": "string"
+              },
+              "root_dir": {
+                "description": "project root dir for the task (stored in meta.json)",
+                "minLength": 1,
+                "type": "string"
+              },
+              "sha": {
+                "default": "origin/dev",
+                "description": "commit to snapshot (origin is fetched first)",
+                "type": "string"
+              },
+              "source_session": {
+                "description": "session that creates/owns this task (stored in meta.json)",
+                "minLength": 1,
+                "type": "string"
+              },
+              "title": {
+                "description": "readable task title",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "title",
+              "prompt",
+              "repo",
+              "source_session",
+              "root_dir"
+            ],
+            "type": "object"
+          }
+        },
+        "list_tasks": {
+          "description": "Pulls tasks (including ones created on other hosts) and lists them with totals, state, progress, source, model, last event time, the model link (pass it to get_task) and the optional GitHub code repo. Filter by state, source or model. Needs admin_token only when the admin key is enabled.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "admin_token": {
+                "description": "botlink admin token; only needed when the admin key is enabled",
+                "type": "string"
+              },
+              "limit": {
+                "default": 30,
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "model": {
+                "description": "substring of the model hint",
+                "type": "string"
+              },
+              "order": {
+                "default": "desc",
+                "enum": [
+                  "desc",
+                  "asc"
+                ],
+                "type": "string"
+              },
+              "sort": {
+                "default": "created",
+                "enum": [
+                  "created",
+                  "status"
+                ],
+                "type": "string"
+              },
+              "source": {
+                "description": "substring of the source session name",
+                "type": "string"
+              },
+              "state": {
+                "enum": [
+                  "created",
+                  "delivered",
+                  "started",
+                  "progress",
+                  "completed",
+                  "failed",
+                  "picked_up"
+                ],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "post_diff": {
+          "description": "Posts a git diff (the bot's work) to a botlink task. Same as the page's input box / POST API. Web models: prefer apply_edits (whole files / search+replace, batched in one call).",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "diff": {
+                "description": "the complete git diff",
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "default": "bot",
+                "description": "submitter name",
+                "type": "string"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "diff"
+            ],
+            "type": "object"
+          }
+        },
+        "get_diffs": {
+          "description": "Lists the diffs posted to a task; or returns one diff's content when name is given.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "exact patch file name to read",
+                "type": "string"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "harvest_prs": {
+          "description": "Pulls new pull-request diffs from a task's short-lived GitHub export repo into the task. Needs admin_token only when the admin key is enabled.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "admin_token": {
+                "description": "botlink admin token; only needed when the admin key is enabled",
+                "type": "string"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "delete_task": {
+          "description": "Deletes a botlink task (local + storage box) and, with github: true, its short-lived GitHub export repo first. Needs admin_token only when the admin key is enabled.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "admin_token": {
+                "description": "botlink admin token; only needed when the admin key is enabled",
+                "type": "string"
+              },
+              "github": {
+                "default": true,
+                "description": "also delete the short-lived GitHub repo, if the task has one",
+                "type": "boolean"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "task_status": {
+          "description": "Reports a lifecycle status event for a task (POST status). States: delivered (I took the task), started (working on it), progress (END EVERY ROUND with this + a note), completed / failed (prefer complete_task for completed). First calls after receiving a task: delivered, then started.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "note": {
+                "description": "short note; for progress use \"Round N: did X; next Y\"",
+                "maxLength": 4000,
+                "type": "string"
+              },
+              "pct": {
+                "description": "optional progress percentage 0-100",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "delivered",
+                  "started",
+                  "progress",
+                  "completed",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              },
+              "who": {
+                "description": "your model name; the server lowercases it and allows [a-z0-9._-] — keep it stable across the task",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "who",
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "apply_edits": {
+          "description": "Submits edits to the task's draft overlay — batch ALL of a round's edits into ONE call (do not call per file). Each edit is exactly one of: whole-file content, exact search+replace (search must match exactly once), or delete:true. All-or-nothing: on 422 nothing is written and the per-edit errors come back readable — fix and retry with one call.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "edits": {
+                "description": "all of this round's edits in ONE call",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "content": {
+                      "description": "MODE write: full new content of the file",
+                      "type": "string"
+                    },
+                    "delete": {
+                      "description": "MODE delete: true to delete the file",
+                      "type": "boolean"
+                    },
+                    "path": {
+                      "description": "repo-relative file path (no absolute path, no '..')",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "replace": {
+                      "description": "MODE replace: replacement text; requires search",
+                      "type": "string"
+                    },
+                    "search": {
+                      "description": "MODE replace: exact text to replace (must match exactly once); requires replace",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ],
+                  "type": "object"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              },
+              "who": {
+                "description": "your model name; the server lowercases it and allows [a-z0-9._-] — keep it stable across the task",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "who",
+              "edits"
+            ],
+            "type": "object"
+          }
+        },
+        "get_draft_diff": {
+          "description": "Reads the unified git diff of your draft overlay vs the base snapshot (GET draft). Call it before complete_task to check your work. Capped like the other reads; says so when truncated.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              },
+              "who": {
+                "description": "your model name (the same one used for apply_edits)",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "who"
+            ],
+            "type": "object"
+          }
+        },
+        "complete_task": {
+          "description": "Finishes your work: submits the draft overlay (POST draft/submit; an empty draft is noted and skipped) and marks the task completed with your summary as the note. Check with get_draft_diff first.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "pct": {
+                "default": 100,
+                "description": "completion percentage recorded with the completed event (default 100)",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "summary": {
+                "description": "short summary of the work done (becomes the completed event's note)",
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              },
+              "who": {
+                "description": "your model name (the same one used for apply_edits)",
+                "maxLength": 40,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "url",
+              "who",
+              "summary"
+            ],
+            "type": "object"
+          }
+        },
+        "pickup_task": {
+          "description": "HARNESS-side end of the lifecycle: marks the task picked_up (who=harness) and runs `botlink cleanup <id>` to delete the task's GitHub export repo (the CLI itself skips when there is none). Call after get_diffs shows the model's work.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          }
+        },
+        "run_checks": {
+          "description": "Checks out the task's base commit of its repository ON THIS HOST and runs the web pnpm suites (check, lint, test; pick with suite). One run at a time; results are advisory — the merge gate stays authoritative.",
+          "schema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "suite": {
+                "default": "check",
+                "enum": [
+                  "check",
+                  "lint",
+                  "test"
+                ],
+                "type": "string"
+              },
+              "url": {
+                "description": "botlink task URL",
+                "format": "uri",
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      "bogus_method": {
+        "status": 200,
+        "json": {
+          "error": {
+            "code": -32601,
+            "message": "Method not found"
+          },
+          "id": 3,
+          "jsonrpc": "2.0"
+        }
+      },
+      "create_task_missing_args": {
+        "status": 200,
+        "json": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "MCP error -32602: Input validation error: Invalid arguments for tool create_task: Required at title\nRequired at prompt\nRequired at repo\nRequired at source_session\nRequired at root_dir",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "complete_task_bogus_url": {
+        "status": 200,
+        "json": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "MCP error -32602: Input validation error: Invalid arguments for tool complete_task: Required at who\nRequired at summary",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      "big_body": {
+        "status": 200,
+        "json": {
+          "error": {
+            "code": -32601,
+            "message": "Method not found"
+          },
+          "id": 4,
+          "jsonrpc": "2.0"
+        }
+      },
+      "huge_body": {
+        "status": 413,
+        "json": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Error</title>\n</head>\n<body>\n<pre>PayloadTooLargeError: request entity too large<br> &nbsp; &nbsp;at readStream (/opt/botlink-mcp/node_modules/raw-body/index.js:163:17)<br> &nbsp; &nbsp;at getRawBody (/opt/botlink-mcp/node_modules/raw-body/index.js:116:12)<br> &nbsp; &nbsp;at read (/opt/botlink-mcp/node_modules/body-parser/lib/read.js:134:3)<br> &nbsp; &nbsp;at jsonParser (/opt/botlink-mcp/node_modules/body-parser/lib/types/json.js:60:5)<br> &nbsp; &nbsp;at Layer.handleRequest (/opt/botlink-mcp/node_modules/router/lib/layer.js:169:33)<br> &nbsp; &nbsp;at next (/opt/botlink-mcp/node_modules/router/lib/route.js:163:13)<br> &nbsp; &nbsp;at bearerAuth (file:///opt/botlink-mcp/dist/server.js:783:16)<br> &nbsp; &nbsp;at Layer.handleRequest (/opt/botlink-mcp/node_modules/router/lib/layer.js:169:33)<br> &nbsp; &nbsp;at next (/opt/botlink-mcp/node_modules/router/lib/route.js:163:13)<br> &nbsp; &nbsp;at Route.dispatch (/opt/botlink-mcp/node_modules/router/lib/route.js:123:3)</pre>\n</body>\n</html>\n"
+      },
+      "get_help": {
+        "status": 200,
+        "ctype": "text/html"
+      },
+      "proxied_diff_404": {
+        "status": 404,
+        "body": "not found\n"
+      },
+      "healthz": {
+        "status": 200,
+        "body": "{\"ok\":true}"
+      }
+    },
+    "auth_on": {
+      "initialize_serverInfo": {
+        "status": 401,
+        "json": {
+          "error": "Unauthorized"
+        }
+      },
+      "instructions": null,
+      "tool_names": null,
+      "tool_schemas": {},
+      "bogus_method": {
+        "status": 401,
+        "json": {
+          "error": "Unauthorized"
+        }
+      },
+      "create_task_missing_args": {
+        "status": 401,
+        "json": {
+          "error": "Unauthorized"
+        }
+      },
+      "complete_task_bogus_url": {
+        "status": 401,
+        "json": {
+          "error": "Unauthorized"
+        }
+      },
+      "big_body": {
+        "status": 401,
+        "json": {
+          "error": "Unauthorized"
+        }
+      },
+      "huge_body": {
+        "status": 401,
+        "json": {
+          "error": "Unauthorized"
+        }
+      },
+      "get_help": {
+        "status": 200,
+        "ctype": "text/html"
+      },
+      "proxied_diff_404": {
+        "status": 404,
+        "body": "not found\n"
+      },
+      "healthz": {
+        "status": 200,
+        "body": "{\"ok\":true}"
+      },
+      "no_auth": {
+        "status": 401,
+        "json": {
+          "error": "Unauthorized"
+        }
+      },
+      "key_param": {
+        "status": 406,
+        "tools": null
+      },
+      "bearer": {
+        "status": 200,
+        "json": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "tools": [
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "Fetches a botlink task URL, returns the round guidance, prompt.md and an indexed manifest of files in snapshot.txt. Batch your file reads with read_snapshot_files (up to 10 files per call).",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "force_refresh": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "include_prompt": {
+                      "default": true,
+                      "type": "boolean"
+                    },
+                    "manifest_limit": {
+                      "default": 250,
+                      "maximum": 500,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "manifest_offset": {
+                      "default": 0,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "path_prefix": {
+                      "description": "Filter the file manifest by path prefix",
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "botlink task URL (https://botlink.bitrails.dev/t/<id>/<token>/)",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "name": "get_task",
+                "title": "Get Botlink Task"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "Searches indexed files inside snapshot.txt for a substring or regex; returns matches with line numbers and context. Batch the follow-up reads with read_snapshot_files (up to 10 files per call).",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "case_sensitive": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "context_lines": {
+                      "default": 1,
+                      "maximum": 5,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "is_regex": {
+                      "default": false,
+                      "type": "boolean"
+                    },
+                    "max_results": {
+                      "default": 30,
+                      "maximum": 100,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "path_prefix": {
+                      "description": "Limit search to files starting with this path",
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "description": "Substring or regex pattern",
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "pattern"
+                  ],
+                  "type": "object"
+                },
+                "name": "search_snapshot",
+                "title": "Search Snapshot"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "Reads a specific file (or line range) from snapshot.txt using the repomix manifest index. Prefer read_snapshot_files to batch up to 10 files in one call.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "end_line": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "max_chars": {
+                      "default": 40000,
+                      "maximum": 80000,
+                      "minimum": 1000,
+                      "type": "integer"
+                    },
+                    "path": {
+                      "description": "Exact relative file path from the manifest",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "default": 1,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "path"
+                  ],
+                  "type": "object"
+                },
+                "name": "read_snapshot_file",
+                "title": "Read Snapshot File"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "Reads a raw byte range from prompt.md or snapshot.txt for pagination or non-repomix dumps.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "file": {
+                      "enum": [
+                        "prompt.md",
+                        "snapshot.txt"
+                      ],
+                      "type": "string"
+                    },
+                    "max_bytes": {
+                      "default": 32768,
+                      "maximum": 65536,
+                      "minimum": 1024,
+                      "type": "integer"
+                    },
+                    "offset_bytes": {
+                      "default": 0,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "file"
+                  ],
+                  "type": "object"
+                },
+                "name": "read_raw_chunk",
+                "title": "Read Raw Chunk"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "Batch read: up to 10 snapshot files in ONE call — prefer this over repeated read_snapshot_file calls. One combined text block with an even per-file budget; per file it states whether it was truncated and the next_start_line.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "max_lines_each": {
+                      "default": 400,
+                      "description": "max lines per file (default 400)",
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "paths": {
+                      "description": "up to 10 file paths in one call",
+                      "items": {
+                        "description": "exact relative file path from the manifest",
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "maxItems": 10,
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "paths"
+                  ],
+                  "type": "object"
+                },
+                "name": "read_snapshot_files",
+                "title": "Read Snapshot Files (batch)"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "Creates a botlink task from a repository ON THIS HOST: snapshot via repomix at a pinned commit, secret-swept, plus the short-lived GitHub export repo (github defaults to true). HARNESS-side: returns the task id, the public link, the GitHub repo URL and the wait command to run as a visible background job.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "desc": {
+                      "default": "",
+                      "description": "readable description",
+                      "type": "string"
+                    },
+                    "github": {
+                      "default": true,
+                      "description": "also publish the short-lived GitHub export repo (default true)",
+                      "type": "boolean"
+                    },
+                    "model_hint": {
+                      "default": "",
+                      "description": "optional hint about the target model (stored in meta.json)",
+                      "type": "string"
+                    },
+                    "prompt": {
+                      "description": "full prompt text for the bot",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "repo": {
+                      "description": "repository name under BOTLINK_MCP_REPO_ROOT or an absolute path on this host",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "root_dir": {
+                      "description": "project root dir for the task (stored in meta.json)",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "sha": {
+                      "default": "origin/dev",
+                      "description": "commit to snapshot (origin is fetched first)",
+                      "type": "string"
+                    },
+                    "source_session": {
+                      "description": "session that creates/owns this task (stored in meta.json)",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "readable task title",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "prompt",
+                    "repo",
+                    "source_session",
+                    "root_dir"
+                  ],
+                  "type": "object"
+                },
+                "name": "create_task",
+                "title": "Create Botlink Task"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "Pulls tasks (including ones created on other hosts) and lists them with totals, state, progress, source, model, last event time, the model link (pass it to get_task) and the optional GitHub code repo. Filter by state, source or model. Needs admin_token only when the admin key is enabled.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "admin_token": {
+                      "description": "botlink admin token; only needed when the admin key is enabled",
+                      "type": "string"
+                    },
+                    "limit": {
+                      "default": 30,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "model": {
+                      "description": "substring of the model hint",
+                      "type": "string"
+                    },
+                    "order": {
+                      "default": "desc",
+                      "enum": [
+                        "desc",
+                        "asc"
+                      ],
+                      "type": "string"
+                    },
+                    "sort": {
+                      "default": "created",
+                      "enum": [
+                        "created",
+                        "status"
+                      ],
+                      "type": "string"
+                    },
+                    "source": {
+                      "description": "substring of the source session name",
+                      "type": "string"
+                    },
+                    "state": {
+                      "enum": [
+                        "created",
+                        "delivered",
+                        "started",
+                        "progress",
+                        "completed",
+                        "failed",
+                        "picked_up"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "name": "list_tasks",
+                "title": "List Botlink Tasks"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "Posts a git diff (the bot's work) to a botlink task. Same as the page's input box / POST API. Web models: prefer apply_edits (whole files / search+replace, batched in one call).",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "diff": {
+                      "description": "the complete git diff",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "name": {
+                      "default": "bot",
+                      "description": "submitter name",
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "diff"
+                  ],
+                  "type": "object"
+                },
+                "name": "post_diff",
+                "title": "Post Diff"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "Lists the diffs posted to a task; or returns one diff's content when name is given.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "description": "exact patch file name to read",
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "name": "get_diffs",
+                "title": "Get Diffs"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "Pulls new pull-request diffs from a task's short-lived GitHub export repo into the task. Needs admin_token only when the admin key is enabled.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "admin_token": {
+                      "description": "botlink admin token; only needed when the admin key is enabled",
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "name": "harvest_prs",
+                "title": "Harvest PRs"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": false
+                },
+                "description": "Deletes a botlink task (local + storage box) and, with github: true, its short-lived GitHub export repo first. Needs admin_token only when the admin key is enabled.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "admin_token": {
+                      "description": "botlink admin token; only needed when the admin key is enabled",
+                      "type": "string"
+                    },
+                    "github": {
+                      "default": true,
+                      "description": "also delete the short-lived GitHub repo, if the task has one",
+                      "type": "boolean"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "name": "delete_task",
+                "title": "Delete Task"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "Reports a lifecycle status event for a task (POST status). States: delivered (I took the task), started (working on it), progress (END EVERY ROUND with this + a note), completed / failed (prefer complete_task for completed). First calls after receiving a task: delivered, then started.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "note": {
+                      "description": "short note; for progress use \"Round N: did X; next Y\"",
+                      "maxLength": 4000,
+                      "type": "string"
+                    },
+                    "pct": {
+                      "description": "optional progress percentage 0-100",
+                      "maximum": 100,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "state": {
+                      "enum": [
+                        "delivered",
+                        "started",
+                        "progress",
+                        "completed",
+                        "failed"
+                      ],
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "who": {
+                      "description": "your model name; the server lowercases it and allows [a-z0-9._-] — keep it stable across the task",
+                      "maxLength": 40,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "who",
+                    "state"
+                  ],
+                  "type": "object"
+                },
+                "name": "task_status",
+                "title": "Set Task Status"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "Submits edits to the task's draft overlay — batch ALL of a round's edits into ONE call (do not call per file). Each edit is exactly one of: whole-file content, exact search+replace (search must match exactly once), or delete:true. All-or-nothing: on 422 nothing is written and the per-edit errors come back readable — fix and retry with one call.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "edits": {
+                      "description": "all of this round's edits in ONE call",
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "content": {
+                            "description": "MODE write: full new content of the file",
+                            "type": "string"
+                          },
+                          "delete": {
+                            "description": "MODE delete: true to delete the file",
+                            "type": "boolean"
+                          },
+                          "path": {
+                            "description": "repo-relative file path (no absolute path, no '..')",
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "replace": {
+                            "description": "MODE replace: replacement text; requires search",
+                            "type": "string"
+                          },
+                          "search": {
+                            "description": "MODE replace: exact text to replace (must match exactly once); requires replace",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "path"
+                        ],
+                        "type": "object"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "who": {
+                      "description": "your model name; the server lowercases it and allows [a-z0-9._-] — keep it stable across the task",
+                      "maxLength": 40,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "who",
+                    "edits"
+                  ],
+                  "type": "object"
+                },
+                "name": "apply_edits",
+                "title": "Apply Edits"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": true,
+                  "openWorldHint": true,
+                  "readOnlyHint": true
+                },
+                "description": "Reads the unified git diff of your draft overlay vs the base snapshot (GET draft). Call it before complete_task to check your work. Capped like the other reads; says so when truncated.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "who": {
+                      "description": "your model name (the same one used for apply_edits)",
+                      "maxLength": 40,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "who"
+                  ],
+                  "type": "object"
+                },
+                "name": "get_draft_diff",
+                "title": "Get Draft Diff"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": true,
+                  "readOnlyHint": false
+                },
+                "description": "Finishes your work: submits the draft overlay (POST draft/submit; an empty draft is noted and skipped) and marks the task completed with your summary as the note. Check with get_draft_diff first.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "pct": {
+                      "default": 100,
+                      "description": "completion percentage recorded with the completed event (default 100)",
+                      "maximum": 100,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "summary": {
+                      "description": "short summary of the work done (becomes the completed event's note)",
+                      "maxLength": 4000,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "who": {
+                      "description": "your model name (the same one used for apply_edits)",
+                      "maxLength": 40,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "who",
+                    "summary"
+                  ],
+                  "type": "object"
+                },
+                "name": "complete_task",
+                "title": "Complete Task"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": true,
+                  "idempotentHint": true,
+                  "openWorldHint": false,
+                  "readOnlyHint": false
+                },
+                "description": "HARNESS-side end of the lifecycle: marks the task picked_up (who=harness) and runs `botlink cleanup <id>` to delete the task's GitHub export repo (the CLI itself skips when there is none). Call after get_diffs shows the model's work.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "name": "pickup_task",
+                "title": "Pick Up Task"
+              },
+              {
+                "annotations": {
+                  "destructiveHint": false,
+                  "idempotentHint": false,
+                  "openWorldHint": false,
+                  "readOnlyHint": false
+                },
+                "description": "Checks out the task's base commit of its repository ON THIS HOST and runs the web pnpm suites (check, lint, test; pick with suite). One run at a time; results are advisory — the merge gate stays authoritative.",
+                "execution": {
+                  "taskSupport": "forbidden"
+                },
+                "inputSchema": {
+                  "$schema": "http://json-schema.org/draft-07/schema#",
+                  "additionalProperties": false,
+                  "properties": {
+                    "suite": {
+                      "default": "check",
+                      "enum": [
+                        "check",
+                        "lint",
+                        "test"
+                      ],
+                      "type": "string"
+                    },
+                    "url": {
+                      "description": "botlink task URL",
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "url"
+                  ],
+                  "type": "object"
+                },
+                "name": "run_checks",
+                "title": "Run Checks"
+              }
+            ]
+          }
+        }
+      },
+      "bearer_wrong": {
+        "status": 401,
+        "json": {
+          "error": "Unauthorized"
+        }
+      }
+    }
+  }
+}
