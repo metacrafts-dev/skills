@@ -45,14 +45,14 @@ harnesses) and Command Code's spare quota.
 
 ## Lanes
 
-**Fit decides, per parcel.** The planner evaluates the implementer models and assigns each parcel to
+**Fit decides, per parcel.** Rounds are planned for parallel execution: independent parcels with disjoint write sets go out together, and only a stated dependency or correctness risk sequences them. The planner evaluates the implementer models and assigns each parcel to
 the one that suits it best — that instruction is part of the planner's brief. Implementation order:
 **DeepSeek V4.1 Flash and GLM side by side, MiniMax M3.1 Flash next, then AGY Helium and the free
 model**; MiniMax M4 is the high bar, not the default.
 
 | Lane | Model · owner harness · skill | Cap | Best at | Never give it |
 |---|---|---|---|---|
-| planner | Opus (latest) · Claude Code · `/claude-delegate` | few | decomposition, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points | bulk typing; raw code or data — briefs in, reports out |
+| planner | Opus (latest) · Claude Code · `/claude-delegate` | few | decomposition into independent parcels, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points | bulk typing; raw code or data — briefs in, reports out |
 | implementation orchestrator | MiniMax M4 · MiniMax Code · `/mcode-delegate` · effort `medium`/`high` | few | multi-parcel or hard rounds: dispatch the implementers, check what came back, own correctness before the planner sees it | everyday implementation — that is what the implementers are for |
 | implementer (default) | DeepSeek V4.1 Flash · native sub-agent where served, else `/mcode-delegate` or `/commandcode-delegate` · effort `high` | learn | code from an already-clear plan, repetitive edits, bug fixes, tests, multi-file loops | long-horizon agentic work or tricky debugging loops where it gets stuck |
 | implementer 2 | MiniMax M3.1 Flash · MiniMax Code · `/mcode-delegate` · effort `high` | learn | the same clear-plan implementation work when DeepSeek and GLM are saturated | subtle decomposition |
@@ -71,6 +71,11 @@ Cap is each model's **learned concurrency limit** — the saturation target duri
 a ceiling to sit under. `learn` = not measured yet in this role: saturate the lane until the
 admission gate or the harness refuses, then record the number here. `admission-bound` = dispatch
 until the admission gate refuses. `few` = price- and context-bound, one or two at a time.
+
+## Hosts
+
+- **PC (Windows over Tailscale, `ssh pc`, PowerShell)** — the preferred host for heavy test and build runs; it has far more cores than the VPS (verify with `(Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors`; the human's figure is 48 threads). Tests only: the authoritative working tree stays on the VPS, and every PC run cleans its containers, build output, coverage, logs and temp fixtures before reporting.
+- **VPS** — code dispatch and the gates. A worker checks free space before heavy work and, when it is low, may run space restoration: analyze what is unused, then remove only what is provably safe, reporting what it freed. It never deletes what a running worker or an unreviewed deliverable depends on.
 
 ## Quota spend
 

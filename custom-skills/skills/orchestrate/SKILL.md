@@ -16,6 +16,8 @@ It orchestrates implementation, review, and hardening; it never performs them. N
 
 **Implementation is cheap by default and expensive by exception.** DeepSeek V4.1 Flash and GLM are the primary implementers, side by side, and their quota is meant to be spent; MiniMax M4 is the high bar — it orchestrates multi-parcel or hard rounds, implements only what the implementers cannot, and owns the correctness of what comes back. Every M4 run sets its effort explicitly (`medium` or `high`, never the default `max`).
 
+**Parallel by default; sequential only by proof.** Planning optimizes for concurrency: every parcel that can run independently runs at the same time, and a round is dispatched whole. Sequence only when a real dependency, a shared write set, or a correctness risk forces it — and state the reason in the brief. Concurrency never buys speed at the cost of correctness: if parallel work would risk bugs or conflicting edits, run it sequentially and say why.
+
 **Consulting a smarter model is a decision point, not a hand-off.** The session consults the decision-responsible model — the registry's planner, reached the way ownership says it must be reached — only at genuine decision points: batch the questions, send a brief (findings, options, recommendation) rather than raw context, then proceed on the answer. None smarter than this session reachable → the decision stays here.
 
 ## Ownership — who fills a lane
@@ -44,6 +46,16 @@ Multi-parcel or hard rounds pass through a MiniMax M4 sub-orchestrator; a single
 
 An unverified round never reaches the planner, and M4 does not implement what an implementer could have done.
 
+## Parallel planning
+
+Planning optimizes for concurrency, not for a tidy sequence. For every round:
+
+1. **Split into independent parcels.** Each parcel gets its own done criterion and its own write set — the paths it may touch. Two parcels in the same round never write the same file.
+2. **Remove dependencies before accepting them.** When one parcel needs what another produces, first try to turn it into a contract: agree the interface, type or stub up front, then implement both sides in parallel against it. Only a genuine ordering constraint — a migration that must land before its consumers, a rename that must be atomic — stays sequential.
+3. **Sequence only by proof.** A parcel waits only for a stated reason: a real producer-to-consumer dependency, an unavoidable shared write set, an ordering constraint, or a correctness risk that parallelism would create. Vague caution is not a reason; write the reason into the brief.
+4. **Never trade correctness for concurrency.** If parallel work would risk bugs, conflicting edits or a broken intermediate state, run it sequentially and note why. Speed is never worth a defect.
+5. **Dispatch the whole round at once.** Every independent parcel goes out together, lanes at cap and refilled as workers report; integration and the full gate run come after the round, not between its parcels.
+
 ## Fleet
 
 Lanes are fixed; who fills them follows ownership. The model registry — `<repo>/.agents/orch-models.md` if present, else `models.md` beside this skill — names per lane the model, its owner harness, effort, cap, quota and drain drill. Read it once at invocation and again on any quota event; edit it freely (models change monthly — it is the human's call).
@@ -64,7 +76,7 @@ Implementation order is fit first: the planner evaluates the implementer models 
 
 ## Loop
 
-1. **Plan here.** This session holds the contract and knows the deliverable: decompose into independent tasks, each with a done criterion, splitting any task too big for one worker across several. The planner lane may draft the breakdown and names the implementer per parcel; this session approves it. A plan with fewer parcels than the active lanes' concurrency caps is a planning bug: issue the implementation contract, then carve it into at least cap-many partial parcels per lane, and orchestrate between them.
+1. **Plan here.** This session holds the contract and knows the deliverable: decompose into independent tasks, each with a done criterion, splitting any task too big for one worker across several. The planner lane may draft the breakdown and names the implementer per parcel; this session approves it. A plan with fewer parcels than the active lanes' concurrency caps is a planning bug, and so is a plan that serializes parcels with no stated dependency: issue the implementation contract, then carve it into at least cap-many independent parcels per lane (see Parallel planning), and orchestrate between them.
 2. **Fill the lanes.** Dispatch until every lane is at cap; the moment a worker reports, split what remains and refill its lane. Tasks running short is a split signal, never an idle excuse — carve smaller parcels and keep every model at its concurrency cap. A real sequential dependency is the only reason a lane sits idle.
 3. **Route the round.** A single clear parcel goes straight to the implementer that fits it. A multi-parcel or hard round goes to an M4 implementation orchestrator, which runs the implementers and owns correctness before the planner reviews.
 4. **Brief every worker** per the delegate skill that carries it (goal, constraints, real gate commands, report contract, no commits) **plus a cleanup clause**: the worker deletes its own test/debug artifacts — build output, test containers, coverage, logs, temp fixtures — before reporting. Scoped questions and the SESSION CONTEXT block come from context-guard. A native sub-agent gets the same brief a relay would, effort included.
@@ -88,6 +100,12 @@ Its report contract — every report, in this order:
 It reports when its whole task is complete, and the moment it hits something needing this session's attention or a decision — nothing between: no micro-steps, no sub-task chatter, no reasoning process. Yet every report is a complete image: after reading one, this session can answer the human's round report (progress, state, steps, time to finish) without asking anything further. Delegates it manages report to it the same way — estimates included — so the numbers roll up.
 
 This session supervises a cluster orchestrator like any relay: no fire-and-forget, notice a dead or drained one, collect on notification. It never sits on a stop, and never grows scope to work around one. Its nested workers surface to the human through its own visible harness entry and the State roster of every report — the visibility rule holds inside clusters too; nothing runs unnamed or unseen. A cluster orchestrator resolves ownership the same way this session does: the harness it runs in owns what that harness owns, everything else is delegated to the owning harness.
+
+## Where the heavy work runs
+
+- **Tests prefer the PC.** When the PC is reachable over `ssh pc` (Windows, PowerShell), heavy test and build runs go there — it has far more cores than the VPS. Confirm the core count rather than assuming it (`(Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors`). The PC runs tests only: the working tree's authoritative state stays on the VPS, and every PC test run cleans up after itself — containers, build output, coverage, logs, temp fixtures — before it reports.
+- **The VPS worker watches its own space.** Before heavy work on the VPS, a worker checks free space. When it is low, the worker may perform space restoration: analyze what is genuinely unused (stale test containers, build output, coverage, logs, caches, abandoned worktrees), then remove only what is provably safe. It never deletes anything a running worker or an unreviewed deliverable depends on, and it reports what it removed and how much it freed.
+- **When the PC is unavailable**, tests fall back to the VPS through the heavy gate, one heavy lane at a time.
 
 ## Resources
 
@@ -117,9 +135,15 @@ Code in parallel is unlimited; tests and builds are what saturate a box. They qu
 - A native sub-agent launched without the registry's explicit effort.
 - The main session — or any reviewer lane — reading raw code or data that a cheaper worker could have digested into a brief.
 - Any lane idle while independent tasks wait.
+- A round that serializes parcels with no stated dependency, shared write set, or correctness risk.
+- Two parcels in one round writing the same file.
+- Parallelism chosen over correctness — a split that risks conflicting edits or a broken intermediate state.
 - Bulk work on the planner lane while an implementer or swarm lane has room.
 - Accepting a delivery without an independent worker having re-run the gates and reviewed the diff.
 - A running delegate or task with no visible harness representation.
 - A round report missing any of: progress, state, steps left, time to finish.
 - A cluster orchestrator narrating micro-steps — or gone silent past its check-in.
 - Test artifacts left behind by a finished worker or test phase.
+- A PC test run that left containers, build output, coverage or logs behind.
+- Heavy work started on the VPS without checking free space first.
+- A space cleanup that removed something a running worker or an unreviewed deliverable still needed.
