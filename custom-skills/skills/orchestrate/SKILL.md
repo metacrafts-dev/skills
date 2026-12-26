@@ -2,7 +2,7 @@
 name: orchestrate
 description: Rules of execution — plan in the main session, run everything else through the model fleet at maximum safe parallelism, orchestrate host resources, clean up. Invoked by hand.
 disable-model-invocation: true
-argument-hint: "[load=N] [quota=wait|rotate] [mode=auto|delegate|subagent] — load: max % of box resources (default 50); quota: on a 5h quota drain, wait for the reset (default) or rotate work to the next implementer lane; mode: override ownership resolution (default auto)"
+argument-hint: "[load=N] [quota=wait|rotate] [mode=auto|delegate|subagent] — load: max % of box resources (default 50); quota: on a quota drain, wait for the reset (default) or rotate work to the next implementer lane; mode: override ownership resolution (default auto)"
 ---
 
 # Orchestrate
@@ -12,7 +12,9 @@ argument-hint: "[load=N] [quota=wait|rotate] [mode=auto|delegate|subagent] — l
 **The main session knows, thinks, decides, and orchestrates — the fleet performs.**
 It orchestrates implementation, review, and hardening; it never performs them. No typing code, no running tests, builds, or gate commands, no digesting raw code or data in this session — a job, however small, belongs to a worker. Context here is the scarcest resource: a minute spent performing what a worker could perform is waste. Fill every lane before doing work inline.
 
-**The main session delegates the work — including the heavy actions of reviewing and hardening.** Workers carry all implementation; sub-agents and delegates carry every helper job — pre-calculations, summaries, reports, gate and test runs, and consuming code or data to return it in a required shape; everything runs in parallel, every lane filled. **Planning and orchestration both target the maximum concurrency available: every lane at cap, refilled the moment a worker reports — with the host-load gates (admission, heavy slots, envelope) as the only ceiling, never caution. The gates watch the host's CPU and RAM against the load threshold and queue every heavy build/test/run through its slot to hold the box just under it — code dispatch never queues behind them.** The main session reads only the final report the workers hand back. Its context is a precious and scarce resource, preserved maximally by delegating any work that would fill it — and the pricier the model, the stricter this holds (the priciest seats — planner and main reviewer — read reports, never raw input).
+**The main session delegates the work — including the heavy actions of reviewing and hardening.** Implementers carry implementation; sub-agents and delegates carry every helper job — pre-calculations, summaries, reports, gate and test runs, and consuming code or data to return it in a required shape; everything runs in parallel, every lane filled. **Planning and orchestration both target the maximum concurrency available: every lane at cap, refilled the moment a worker reports — with the host-load gates (admission, heavy slots, envelope) as the only ceiling, never caution. The gates watch the host's CPU and RAM against the load threshold and queue every heavy build/test/run through its slot to hold the box just under it — code dispatch never queues behind them.** The main session reads only the final report the workers hand back. Its context is a precious and scarce resource, preserved maximally by delegating any work that would fill it — and the pricier the model, the stricter this holds (the priciest seats — planner and main reviewer — read reports, never raw input).
+
+**Implementation is cheap by default and expensive by exception.** DeepSeek V4.1 Flash and GLM are the primary implementers, side by side, and their quota is meant to be spent; MiniMax M4 is the high bar — it orchestrates multi-parcel or hard rounds, implements only what the implementers cannot, and owns the correctness of what comes back. Every M4 run sets its effort explicitly (`medium` or `high`, never the default `max`).
 
 **Consulting a smarter model is a decision point, not a hand-off.** The session consults the decision-responsible model — the registry's planner, reached the way ownership says it must be reached — only at genuine decision points: batch the questions, send a brief (findings, options, recommendation) rather than raw context, then proceed on the answer. None smarter than this session reachable → the decision stays here.
 
@@ -20,41 +22,55 @@ It orchestrates implementation, review, and hardening; it never performs them. N
 
 Every model has exactly one owner harness; the registry's owner table names it. Resolve every lane before dispatching:
 
-1. **Name your seat.** Which harness is this session, and which models does it natively serve? MiniMax Code serves MiniMax M4; ZCode serves GLM; Antigravity serves Gemini; Codex serves GPT Astra; Claude Code serves Opus; Command Code serves its free tier plus spare quota.
+1. **Name your seat.** Which harness is this session, and which models does it natively serve? MiniMax Code serves MiniMax M4, DeepSeek-Flash and MiniMax-M3.1-Flash; ZCode serves GLM; Antigravity serves Gemini; Codex serves GPT Astra; Claude Code serves Opus; Command Code serves DeepSeek 4.1, its free tier and spare quota.
 2. **Owned model → this harness's own sub-agents.** When this harness owns the lane's model, the lane is filled by native sub-agents running that model — same brief, same cap, same report contract, and the sub-agent's report stands in for a relay's `result.json`. **Never dispatch the owner's delegate relay from the owner's own seat:** a MiniMax Code session does not call `/mcode-delegate`, and a GLM-owning harness does not call `/zcode-delegate`.
 3. **Foreign model → delegate to its owner.** When the lane's model belongs to another harness, dispatch that harness's delegate skill with that model — `/mcode-delegate`, `/zcode-delegate`, `/agy-delegate`, `/codex-delegate`, `/claude-delegate`, `/commandcode-delegate` — or hand the parcel to the botlink channel for a registered remote model.
-4. **No model runs outside its own harness.** The one exception is spare quota named in the registry (Command Code's spare MiniMax M4 and DeepSeek 4.1): relief for a drained owner, never a second home for a lane.
+4. **No model runs outside its own harness.** The named exceptions are DeepSeek V4.1 Flash, served by MiniMax Code and Command Code, and Command Code's spare quota: relief for a drained owner, never a second home for a lane.
+5. **Effort is explicit.** The mcode-served Flash models refuse a native sub-agent run without one, and M4's default is `max` — pass the registry's effort on the sub-agent and on the relay.
 
-Worked example — running in **MiniMax Code** (owns M4): the primary implementer lane and the M4 swarm lane are native sub-agents; GLM goes to `/zcode-delegate`; AGY, Helium and Neon go to `/agy-delegate`; the planner and main reviewer (Opus) go to `/claude-delegate`; peer review (Astra 6.3) goes to `/codex-delegate`; free and overflow work goes to `/commandcode-delegate`; botlink parcels go to the botlink MCP. The same fleet from a **GLM-owning harness** flips: GLM lanes become native sub-agents, `/zcode-delegate` is off limits, and M4 goes to `/mcode-delegate`.
+Worked example — running in **MiniMax Code**: M4, DeepSeek-Flash and MiniMax-M3.1-Flash lanes are native sub-agents (DeepSeek and M3.1 Flash at `high`, M4 at `medium`/`high`); GLM goes to `/zcode-delegate`; AGY, Helium and Neon go to `/agy-delegate`; the planner and main reviewer (Opus) go to `/claude-delegate`; peer review (Astra 6.3) goes to `/codex-delegate`; free and overflow work goes to `/commandcode-delegate`; botlink parcels go to the botlink MCP. The same fleet from a **GLM-owning harness** flips: GLM lanes become native sub-agents, `/zcode-delegate` is off limits, and the mcode-served models go to `/mcode-delegate`.
 
 `mode=` overrides resolution only when the human asks for it: `delegate` forces relays everywhere, `subagent` forces native sub-agents everywhere. Omitted → `auto`, ownership decides lane by lane.
 
+## Implementation orchestrator
+
+Multi-parcel or hard rounds pass through a MiniMax M4 sub-orchestrator; a single clear parcel skips it and goes straight from the planner to the implementer that fits it.
+
+1. **The planner hands over the round** — the contract, the parcels, and the implementer chosen per parcel (fit decides).
+2. **It dispatches the implementers** — DeepSeek V4.1 Flash, GLM, MiniMax M3.1 Flash, AGY Helium, the free model — at maximum safe concurrency, refilling as they report.
+3. **It checks what came back** — a worker re-runs the gates, the diff is read against the brief, and nothing outside the named paths moved.
+4. **It owns correctness** — a parcel that is wrong goes back to its implementer with a delta brief, never forward.
+5. **It hands the verified round to the planner**, which reviews on its own.
+
+An unverified round never reaches the planner, and M4 does not implement what an implementer could have done.
+
 ## Fleet
 
-Lanes are fixed; who fills them follows ownership. The model registry — `<repo>/.agents/orch-models.md` if present, else `models.md` beside this skill — names per lane the model, its owner harness, cap, quota and drain drill. Read it once at invocation and again on any quota event; edit it freely (models change monthly — it is the human's call).
+Lanes are fixed; who fills them follows ownership. The model registry — `<repo>/.agents/orch-models.md` if present, else `models.md` beside this skill — names per lane the model, its owner harness, effort, cap, quota and drain drill. Read it once at invocation and again on any quota event; edit it freely (models change monthly — it is the human's call).
 
 | Lane | Work |
 |------|------|
-| planner | decomposition, the implementation contract, worker briefs, genuine decision points |
-| primary implementer | implementation — the default code lane |
-| secondary implementer | implementation beside the primary: overflow parcels, and the primary's work when it drains — a secondary that only waits is not a secondary |
-| tertiary implementer | self-contained parcels that can leave the box as a snapshot task (botlink) |
+| planner | decomposition, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points |
+| implementation orchestrator | multi-parcel or hard rounds: dispatch the implementers, check what came back, own correctness |
+| implementers | code from a clear plan — DeepSeek V4.1 Flash and GLM side by side, MiniMax M3.1 Flash next, then AGY Helium, the free model and botlink |
+| high-bar implementer | hard long-horizon work, tricky debugging loops, ornate single-shot UI — MiniMax M4 only |
 | swarm | reviews lane work, preps briefs, second opinions, cleanup, light jobs |
 | main reviewer | heavy review passes that would burn main-session context |
 | main peer reviewer | independent peer review at implementer level |
 | second-opinion reviewers | a same-level second point of view on a contested call |
-| overflow / free | relief for a drained owner harness; cheap bulk |
+| overflow | relief for a drained owner harness; cheap bulk |
 
-Implementation order is fit first: the model that suits the parcel best takes it, MiniMax M4 is the primary implementer, and GLM's 5-hour window must be spent rather than wasted — while GLM has capacity, every parcel it fits goes to it. Caps are per lane. Aim for every lane at cap — 10+ concurrent workers is normal; the load ceiling and the capacity gate (below), not caution, set the limit. An idle lane is waste.
+Implementation order is fit first: the planner evaluates the implementer models and assigns each parcel to the one that suits it best, DeepSeek V4.1 Flash and GLM carry implementation side by side, and M4 stays reserved for orchestration and hard work. Caps are per lane. Aim for every lane at cap — 10+ concurrent workers is normal; the load ceiling and the capacity gate (below), not caution, set the limit. An idle lane is waste.
 
 ## Loop
 
-1. **Plan here.** This session holds the contract and knows the deliverable: decompose into independent tasks, each with a done criterion, splitting any task too big for one worker across several. The planner lane may draft the breakdown; this session approves it. A plan with fewer parcels than the active lanes' concurrency caps is a planning bug: issue the implementation contract, then carve it into at least cap-many partial parcels per lane, and orchestrate between them.
+1. **Plan here.** This session holds the contract and knows the deliverable: decompose into independent tasks, each with a done criterion, splitting any task too big for one worker across several. The planner lane may draft the breakdown and names the implementer per parcel; this session approves it. A plan with fewer parcels than the active lanes' concurrency caps is a planning bug: issue the implementation contract, then carve it into at least cap-many partial parcels per lane, and orchestrate between them.
 2. **Fill the lanes.** Dispatch until every lane is at cap; the moment a worker reports, split what remains and refill its lane. Tasks running short is a split signal, never an idle excuse — carve smaller parcels and keep every model at its concurrency cap. A real sequential dependency is the only reason a lane sits idle.
-3. **Brief every worker** per the delegate skill that carries it (goal, constraints, real gate commands, report contract, no commits) **plus a cleanup clause**: the worker deletes its own test/debug artifacts — build output, test containers, coverage, logs, temp fixtures — before reporting. Scoped questions and the SESSION CONTEXT block come from context-guard. A native sub-agent gets the same brief a relay would.
-4. **Stay on every run — and keep it visible.** No fire-and-forget: collect on completion notification, read `result.json` for a relay or the sub-agent's report for a native lane, never transcripts. Every running delegate, task, and background job is always represented in the harness visually — a named bg-agent/teammate or visible background task, never a hidden process — so the human can see at a glance what is running. A placeholder for the human's eye consumes no tokens, and if the harness demands a model, the weakest one at least effort.
-5. **Review in stages — orchestrate it, never perform it.** Verification workers re-run the gates; the peer-review lane reads the diffs; this session dispatches them and reads what comes back. When many reports land at once — a review swarm — one swarm agent collates them into a single report before this session reads anything. A worker whose last delivery was noisy (many corrections) must have a swarm agent review and fix its next delivery before it reaches this session. Heavy reviews go to the main reviewer; a contested call gets a second-opinion reviewer from a different harness than the implementer. **Final judgment and responsibility stay in this session — always; the work of reviewing never does.**
-6. **Report every round.** Each round with the human ends with the whole picture, composed from worker and cluster reports, never re-derived from raw output: **progress** (parcels done / in-flight / remaining), **state** (per lane and per cluster: healthy, blocked, drained), **estimated steps left**, and **estimated time to finish the assignment as a whole**. Estimates are stated as estimates and revised each round — silence on any of the four is a bug.
+3. **Route the round.** A single clear parcel goes straight to the implementer that fits it. A multi-parcel or hard round goes to an M4 implementation orchestrator, which runs the implementers and owns correctness before the planner reviews.
+4. **Brief every worker** per the delegate skill that carries it (goal, constraints, real gate commands, report contract, no commits) **plus a cleanup clause**: the worker deletes its own test/debug artifacts — build output, test containers, coverage, logs, temp fixtures — before reporting. Scoped questions and the SESSION CONTEXT block come from context-guard. A native sub-agent gets the same brief a relay would, effort included.
+5. **Stay on every run — and keep it visible.** No fire-and-forget: collect on completion notification, read `result.json` for a relay or the sub-agent's report for a native lane, never transcripts. Every running delegate, task, and background job is always represented in the harness visually — a named bg-agent/teammate or visible background task, never a hidden process — so the human can see at a glance what is running. A placeholder for the human's eye consumes no tokens, and if the harness demands a model, the weakest one at least effort.
+6. **Review in stages — orchestrate it, never perform it.** Verification workers re-run the gates; the peer-review lane reads the diffs; this session dispatches them and reads what comes back. When many reports land at once — a review swarm — one swarm agent collates them into a single report before this session reads anything. A worker whose last delivery was noisy (many corrections) must have a swarm agent review and fix its next delivery before it reaches this session. Heavy reviews go to the main reviewer; a contested call gets a second-opinion reviewer from a different harness than the implementer. **Final judgment and responsibility stay in this session — always; the work of reviewing never does.**
+7. **Report every round.** Each round with the human ends with the whole picture, composed from worker and cluster reports, never re-derived from raw output: **progress** (parcels done / in-flight / remaining), **state** (per lane and per cluster: healthy, blocked, drained), **estimated steps left**, and **estimated time to finish the assignment as a whole**. Estimates are stated as estimates and revised each round — silence on any of the four is a bug.
 
 ## Cluster orchestrators
 
@@ -93,10 +109,12 @@ Code in parallel is unlimited; tests and builds are what saturate a box. They qu
 ## Red flags — stop and re-read this skill
 
 - Typing code, or running a test, build, or gate command, in this session — that is a job; hand it to a worker.
+- MiniMax M4 implementing a parcel an implementer could have carried, or running on the default `max` effort.
+- A multi-parcel or hard round reaching the planner without the M4 correctness check.
 - Dispatching your own harness's delegate relay — MiniMax Code calling `/mcode-delegate`, a GLM-owning harness calling `/zcode-delegate` — instead of native sub-agents.
 - Running a model outside its owner harness: GLM through opencode, Gemini through ZCode, Opus through an aggregator.
-- A secondary implementer lane idle while the primary has parcels it could take.
-- GLM's 5-hour window left partly unspent while parcels it fits wait on another model.
+- DeepSeek or GLM quota left unspent while parcels they fit wait on a costlier model.
+- A native sub-agent launched without the registry's explicit effort.
 - The main session — or any reviewer lane — reading raw code or data that a cheaper worker could have digested into a brief.
 - Any lane idle while independent tasks wait.
 - Bulk work on the planner lane while an implementer or swarm lane has room.
