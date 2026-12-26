@@ -52,15 +52,15 @@ model**; MiniMax M4 is the high bar, not the default.
 
 | Lane | Model · owner harness · skill | Cap | Best at | Never give it |
 |---|---|---|---|---|
-| planner | Opus (latest) · Claude Code · `/claude-delegate` | few | decomposition into independent parcels, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points | bulk typing; raw code or data — briefs in, reports out |
-| implementation orchestrator | MiniMax M4 · MiniMax Code · `/mcode-delegate` · effort `medium`/`high` | few | multi-parcel or hard rounds: dispatch the implementers, check what came back, own correctness before the planner sees it | everyday implementation — that is what the implementers are for |
-| implementer (default) | DeepSeek V4.1 Flash · native sub-agent where served, else `/mcode-delegate` or `/commandcode-delegate` · effort `high` | learn | code from an already-clear plan, repetitive edits, bug fixes, tests, multi-file loops | long-horizon agentic work or tricky debugging loops where it gets stuck |
-| implementer 2 | MiniMax M3.1 Flash · MiniMax Code · `/mcode-delegate` · effort `high` | learn | the same clear-plan implementation work when DeepSeek and GLM are saturated | subtle decomposition |
+| planner | Opus (latest) · Claude Code · `/claude-delegate` | few | decomposition into independent parcels, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points; it may leave each parcel's mechanical detail to MiniMax M4 | bulk typing; raw code or data — briefs in, reports out |
+| implementation orchestrator | MiniMax M4 · MiniMax Code · `/mcode-delegate` · effort `medium`/`high` | few | multi-parcel or hard rounds: dispatch the implementers, check what came back, own correctness before the planner sees it, and write each parcel's mechanical roadmap so implementers decide nothing | everyday implementation — that is what the implementers are for |
+| implementer (default) | DeepSeek V4.1 Flash · native sub-agent where served, else `/mcode-delegate` or `/commandcode-delegate` · effort `high` | learn | mechanical code from a finished roadmap — repetitive edits, bug fixes, tests, multi-file loops; it decides nothing | long-horizon agentic work, tricky debugging loops where it gets stuck, or any parcel still holding an open decision |
+| implementer 2 | MiniMax M3.1 Flash · MiniMax Code · `/mcode-delegate` · effort `high` | learn | the same mechanical, fully-planned work when DeepSeek and GLM are saturated | subtle decomposition or open decisions |
 | implementer (GLM) | GLM · ZCode · `/zcode-delegate` | learn | every parcel GLM fits — implementation beside DeepSeek, overflow, swarm jobs, second opinions — so its 5-hour window is never left unspent | idle time — a secondary that only waits is not a secondary |
 | implementer (AGY) | Helium · Antigravity · `/agy-delegate` | learn | fast high-volume implementation and parallel sub-agent work | planner-lane subtlety |
 | implementer (free) | `stealth/crux-alpha:free` · Command Code · `/commandcode-delegate` | admission-bound | cheap bulk when the paid implementers are busy or drained | planner-lane work |
 | implementer (botlink) | a registered remote model over the botlink MCP | admission-bound | self-contained parcels that can leave the box as a snapshot task | anything needing local secrets, credentials or uncommitted state |
-| high-bar implementer | MiniMax M4 · MiniMax Code · `/mcode-delegate` · effort `medium`/`high`, never `max` | few | hard long-horizon agentic tasks, tricky debugging loops where DeepSeek stalls, single-shot UI/frontend prototyping when richer styling matters | everyday implementation |
+| high-bar implementer | MiniMax M4 · MiniMax Code · `/mcode-delegate` · effort `medium`/`high`, never `max` | few | hard long-horizon agentic tasks, tricky debugging loops where DeepSeek stalls, single-shot UI/frontend prototyping when richer styling matters, and writing the detailed mechanical plan the other implementers execute | everyday implementation |
 | swarm | Helium · agy; DeepSeek V4.1 Flash · native/cmd; GLM · zcode | admission-bound | reviewing lane work, prepping briefs, second opinions, cleanup, light jobs | planner-lane work |
 | main reviewer | Opus (latest) · Claude Code · `/claude-delegate` | few | heavy review passes, final judgment input | raw code or data |
 | main peer reviewer | Astra 6.3 · Codex · `/codex-delegate` | few | independent peer review at implementer level | the final call — that stays in the main session |
@@ -71,6 +71,10 @@ Cap is each model's **learned concurrency limit** — the saturation target duri
 a ceiling to sit under. `learn` = not measured yet in this role: saturate the lane until the
 admission gate or the harness refuses, then record the number here. `admission-bound` = dispatch
 until the admission gate refuses. `few` = price- and context-bound, one or two at a time.
+
+### Mechanical plans — implementers decide nothing
+
+What M4 hands an implementer is mechanical and already planned. The planner may rely on **MiniMax M4** to write each parcel's detailed mechanical plan — the roadmap of implementation details: files, edits, order, commands, done criterion — so the implementer models never have to decide. They work like juniors following a well-planned plan: they execute it, they report, they do not design, choose or reinterpret it. A parcel that still holds an open decision goes back to M4, or to the planner, before dispatch.
 
 ## Hosts
 

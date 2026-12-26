@@ -16,6 +16,8 @@ It orchestrates implementation, review, and hardening; it never performs them. N
 
 **Implementation is cheap by default and expensive by exception.** DeepSeek V4.1 Flash and GLM are the primary implementers, side by side, and their quota is meant to be spent; MiniMax M4 is the high bar — it orchestrates multi-parcel or hard rounds, implements only what the implementers cannot, and owns the correctness of what comes back. Every M4 run sets its effort explicitly (`medium` or `high`, never the default `max`).
 
+**Implementers decide nothing; the plan decides for them.** What M4 delegates is mechanical and already planned: the detailed roadmap of implementation details — files, edits, order, commands, done criterion — is written before dispatch, and the planner may rely on M4 to write it. Implementers work like juniors following a well-planned plan: they execute the roadmap, they report, they do not design, choose or reinterpret it. Anything still open is decided before the parcel leaves, never inside it.
+
 **Parallel by default; sequential only by proof.** Planning optimizes for concurrency: every parcel that can run independently runs at the same time, and a round is dispatched whole. Sequence only when a real dependency, a shared write set, or a correctness risk forces it — and state the reason in the brief. Concurrency never buys speed at the cost of correctness: if parallel work would risk bugs or conflicting edits, run it sequentially and say why.
 
 **Consulting a smarter model is a decision point, not a hand-off.** The session consults the decision-responsible model — the registry's planner, reached the way ownership says it must be reached — only at genuine decision points: batch the questions, send a brief (findings, options, recommendation) rather than raw context, then proceed on the answer. None smarter than this session reachable → the decision stays here.
@@ -46,6 +48,8 @@ Multi-parcel or hard rounds pass through a MiniMax M4 sub-orchestrator; a single
 
 An unverified round never reaches the planner, and M4 does not implement what an implementer could have done.
 
+**M4 delegates only mechanical, well-planned work.** Before a parcel leaves for an implementer, its detailed mechanical plan exists: the exact files, the edits, the order, the commands, the done criterion. The planner owns decomposition, contracts and judgment and may rely on M4 for exactly this mechanical detail — for a single clear parcel the planner writes it, for a round that passes through M4 the orchestrator does. The implementer receives a roadmap, not a question: no approach to pick, no design to settle, no file to choose. A parcel that still needs a decision goes back to M4 or the planner before dispatch — it is never handed down open.
+
 ## Parallel planning
 
 Planning optimizes for concurrency, not for a tidy sequence. For every round:
@@ -62,10 +66,10 @@ Lanes are fixed; who fills them follows ownership. The model registry — `<repo
 
 | Lane | Work |
 |------|------|
-| planner | decomposition, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points |
+| planner | decomposition, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points — it may leave each parcel's mechanical detail to M4 |
 | implementation orchestrator | multi-parcel or hard rounds: dispatch the implementers, check what came back, own correctness |
-| implementers | code from a clear plan — DeepSeek V4.1 Flash and GLM side by side, MiniMax M3.1 Flash next, then AGY Helium, the free model and botlink |
-| high-bar implementer | hard long-horizon work, tricky debugging loops, ornate single-shot UI — MiniMax M4 only |
+| implementers | mechanical, already-planned code — DeepSeek V4.1 Flash and GLM side by side, MiniMax M3.1 Flash next, then AGY Helium, the free model and botlink; they follow the roadmap and decide nothing |
+| high-bar implementer | hard long-horizon work, tricky debugging loops, ornate single-shot UI, and the detailed mechanical plans the implementers execute — MiniMax M4 only |
 | swarm | reviews lane work, preps briefs, second opinions, cleanup, light jobs |
 | main reviewer | heavy review passes that would burn main-session context |
 | main peer reviewer | independent peer review at implementer level |
@@ -79,7 +83,7 @@ Implementation order is fit first: the planner evaluates the implementer models 
 1. **Plan here.** This session holds the contract and knows the deliverable: decompose into independent tasks, each with a done criterion, splitting any task too big for one worker across several. The planner lane may draft the breakdown and names the implementer per parcel; this session approves it. A plan with fewer parcels than the active lanes' concurrency caps is a planning bug, and so is a plan that serializes parcels with no stated dependency: issue the implementation contract, then carve it into at least cap-many independent parcels per lane (see Parallel planning), and orchestrate between them.
 2. **Fill the lanes.** Dispatch until every lane is at cap; the moment a worker reports, split what remains and refill its lane. Tasks running short is a split signal, never an idle excuse — carve smaller parcels and keep every model at its concurrency cap. A real sequential dependency is the only reason a lane sits idle.
 3. **Route the round.** A single clear parcel goes straight to the implementer that fits it. A multi-parcel or hard round goes to an M4 implementation orchestrator, which runs the implementers and owns correctness before the planner reviews.
-4. **Brief every worker** per the delegate skill that carries it (goal, constraints, real gate commands, report contract, no commits) **plus a cleanup clause**: the worker deletes its own test/debug artifacts — build output, test containers, coverage, logs, temp fixtures — before reporting. Scoped questions and the SESSION CONTEXT block come from context-guard. A native sub-agent gets the same brief a relay would, effort included.
+4. **Brief every worker** per the delegate skill that carries it (goal, constraints, real gate commands, report contract, no commits) **plus a cleanup clause**: the worker deletes its own test/debug artifacts — build output, test containers, coverage, logs, temp fixtures — before reporting. Scoped questions and the SESSION CONTEXT block come from context-guard. A native sub-agent gets the same brief a relay would, effort included. **An implementer brief is a roadmap, not a question:** it names the files, the edits, the order and the done criterion and leaves no design decision open — M4 or the planner decides before dispatch, never the implementer.
 5. **Stay on every run — and keep it visible.** No fire-and-forget: collect on completion notification, read `result.json` for a relay or the sub-agent's report for a native lane, never transcripts. Every running delegate, task, and background job is always represented in the harness visually — a named bg-agent/teammate or visible background task, never a hidden process — so the human can see at a glance what is running. A placeholder for the human's eye consumes no tokens, and if the harness demands a model, the weakest one at least effort.
 6. **Review in stages — orchestrate it, never perform it.** Verification workers re-run the gates; the peer-review lane reads the diffs; this session dispatches them and reads what comes back. When many reports land at once — a review swarm — one swarm agent collates them into a single report before this session reads anything. A worker whose last delivery was noisy (many corrections) must have a swarm agent review and fix its next delivery before it reaches this session. Heavy reviews go to the main reviewer; a contested call gets a second-opinion reviewer from a different harness than the implementer. **Final judgment and responsibility stay in this session — always; the work of reviewing never does.**
 7. **Report every round.** Each round with the human ends with the whole picture, composed from worker and cluster reports, never re-derived from raw output: **progress** (parcels done / in-flight / remaining), **state** (per lane and per cluster: healthy, blocked, drained), **estimated steps left**, and **estimated time to finish the assignment as a whole**. Estimates are stated as estimates and revised each round — silence on any of the four is a bug.
@@ -128,6 +132,8 @@ Code in parallel is unlimited; tests and builds are what saturate a box. They qu
 
 - Typing code, or running a test, build, or gate command, in this session — that is a job; hand it to a worker.
 - MiniMax M4 implementing a parcel an implementer could have carried, or running on the default `max` effort.
+- An implementer brief that still holds a decision — approach, design, file choice — instead of a mechanical roadmap.
+- An implementer left to decide something the plan should have settled before dispatch.
 - A multi-parcel or hard round reaching the planner without the M4 correctness check.
 - Dispatching your own harness's delegate relay — MiniMax Code calling `/mcode-delegate`, a GLM-owning harness calling `/zcode-delegate` — instead of native sub-agents.
 - Running a model outside its owner harness: GLM through opencode, Gemini through ZCode, Opus through an aggregator.
