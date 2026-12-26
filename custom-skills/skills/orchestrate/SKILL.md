@@ -45,7 +45,7 @@ Lanes are fixed; who fills them follows ownership. The model registry — `<repo
 | second-opinion reviewers | a same-level second point of view on a contested call |
 | overflow / free | relief for a drained owner harness; cheap bulk |
 
-Implementation order is the registry's: MiniMax M4 first, GLM and AGY beside it, botlink third. Caps are per lane. Aim for every lane at cap — 10+ concurrent workers is normal; the load ceiling and the capacity gate (below), not caution, set the limit. An idle lane is waste.
+Implementation order is fit first: the model that suits the parcel best takes it, MiniMax M4 is the primary implementer, and GLM's 5-hour window must be spent rather than wasted — while GLM has capacity, every parcel it fits goes to it. Caps are per lane. Aim for every lane at cap — 10+ concurrent workers is normal; the load ceiling and the capacity gate (below), not caution, set the limit. An idle lane is waste.
 
 ## Loop
 
@@ -96,6 +96,7 @@ Code in parallel is unlimited; tests and builds are what saturate a box. They qu
 - Dispatching your own harness's delegate relay — MiniMax Code calling `/mcode-delegate`, a GLM-owning harness calling `/zcode-delegate` — instead of native sub-agents.
 - Running a model outside its owner harness: GLM through opencode, Gemini through ZCode, Opus through an aggregator.
 - A secondary implementer lane idle while the primary has parcels it could take.
+- GLM's 5-hour window left partly unspent while parcels it fits wait on another model.
 - The main session — or any reviewer lane — reading raw code or data that a cheaper worker could have digested into a brief.
 - Any lane idle while independent tasks wait.
 - Bulk work on the planner lane while an implementer or swarm lane has room.
