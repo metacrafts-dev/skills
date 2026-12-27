@@ -27,23 +27,27 @@ class Fixes2SetupTest(BoardTest):
         for old in ("0.0.1", "0.0.2", "0.0.3"):
             write(os.path.join(parent, old, "board"), "old\n")
         dest = setup_extra.engine_copy(source)
-        self.assertEqual(os.path.realpath(dest), os.path.realpath(os.path.join(parent, VERSION)))
+        name = os.path.basename(dest)
+        self.assertTrue(name.startswith(VERSION + "-"), name)
+        self.assertEqual(len(name), len(VERSION) + 9)
+        self.assertEqual(os.path.realpath(dest), os.path.realpath(os.path.join(parent, name)))
+        self.assertTrue(os.path.isfile(os.path.join(dest, "files.json")))
         self.assertTrue(os.path.isfile(os.path.join(dest, "board")))
         self.assertTrue(os.path.isfile(os.path.join(dest, "engine", "cli.py")))
         self.assertTrue(os.path.isfile(os.path.join(dest, "page", "index.html")))
         remaining = sorted(os.listdir(parent))
         self.assertEqual(len(remaining), 2)
-        self.assertIn(VERSION, remaining)
+        self.assertIn(name, remaining)
         self.assertIn("0.0.3", remaining)
         with mock.patch.object(sync, "sync", return_value={"ok": True}):
             lines = setup.run(repo)
         link = os.path.join(self.bin, "board")
         self.assertTrue(os.path.islink(link))
-        target = os.path.realpath(os.path.join(self.home, "engine", VERSION, "board"))
-        self.assertEqual(os.path.realpath(link), target)
+        target = os.path.realpath(link)
+        self.assertEqual(os.path.basename(os.path.dirname(target)).split("-")[0], VERSION)
+        self.assertTrue(os.path.isfile(target))
         service = open(os.path.join(self.units, timer.SERVICE), encoding="utf-8").read()
         self.assertIn("ExecStart=%s sync --all" % link, service)
-        self.assertTrue(os.path.isfile(target))
         self.assertIn("made the board link", "\n".join(lines))
 
     def test_skill_board_hands_over_to_newer_installed_engine(self):
@@ -54,6 +58,7 @@ class Fixes2SetupTest(BoardTest):
         write(os.path.join(newer, "board"),
               "#!/usr/bin/env python3\nimport sys\nopen(%r, 'w').write(' '.join(sys.argv[1:]))\n" % marker)
         os.chmod(os.path.join(newer, "board"), 0o755)
+        setup_extra._write_manifest(newer)
         project.write_json(os.path.join(self.home, "engine.json"),
                            {"version": "9.9.9", "path": newer, "timer": None})
         result = subprocess.run([BOARD, "help"], cwd=repo, capture_output=True, text=True,

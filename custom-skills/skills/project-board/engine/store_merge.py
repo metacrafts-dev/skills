@@ -1,58 +1,12 @@
 """Fetching, merging and pushing the record (guides/design.md, section 5)."""
 import os
 
-from . import merge_keys, project
-from .merge_keys import MISSING, merge_item, split_question, stamp, when
-from .store import REMOTE_REF, load
+from . import project
+from .store import REMOTE_REF
+from .store_merge_changes import merge_changes, union, values
 from .store_refs import NAMES
 
 PUSH_REMOTE = "project-board-push"
-
-
-def values(store, spec, paths):
-    found = store._cat(spec, paths) if spec else {}
-    out = {}
-    for path, raw in found.items():
-        value = load(raw)
-        if value is not None:
-            out[path] = value
-    return out
-
-
-def changed_paths(store, base, side):
-    if not base:
-        base = store._ok(["hash-object", "-t", "tree", "--stdin"], input=b"", binary=True).decode().strip()
-    out = store._ok(["diff-tree", "-r", "--no-renames", "--name-only", "-z", base, side], binary=True)
-    return [name.decode("utf-8") for name in out.split(b"\0") if name]
-
-
-def merge_changes(store, base, local, other):
-    """What to lay over the other side's tree: our changes, merged key by key where both sides changed a file.
-    Returns (changes, notes): the notes name what a merge left out."""
-    ours = set(changed_paths(store, base, local))
-    theirs = set(changed_paths(store, base, other))
-    paths = sorted(ours | theirs)
-    mine, other_side, before = values(store, local, paths), values(store, other, paths), values(store, base, paths)
-    taken = set(store._ls_tree(local)) | set(store._ls_tree(other)) | (set(store._ls_tree(base)) if base else set())
-    notes, out = [], {}
-    for path in paths:
-        if path not in ours:
-            continue
-        if path not in theirs:
-            out[path] = mine.get(path)
-        elif path == "board.json" and not base:
-            continue
-        elif path not in other_side:
-            out[path] = mine.get(path)
-        elif path not in mine:
-            continue
-        else:
-            split = split_question(path, before.get(path), mine[path], other_side[path], taken)
-            if split:
-                out[path], out[split[1]] = split[0], split[2]
-            else:
-                out[path] = merge_item(before.get(path), mine[path], other_side[path], notes, path)
-    return out, notes
 
 
 def first_remote(store):
@@ -70,9 +24,22 @@ def remote_url(store, remote):
     return None
 
 
-def push_blocked(store, sha):
+def tip_settings(store, ref):
+    """(the commit a ref points at, board.json of that very commit); the settings are None when that commit is
+    not a record: no board.json, or a marker that is not 1."""
+    sha = store._rev_parse(ref)
+    if not sha:
+        return None, None
+    data = values(store, sha, ["board.json"]).get("board.json")
+    if not isinstance(data, dict) or data.get("projectBoard") != 1:
+        return sha, None
+    return sha, data
+
+
+def push_blocked(store, sha, settings=None):
     """Why this very commit must not be pushed, or None: push is read from it, the visibility from the state."""
-    settings = values(store, sha, ["board.json"]).get("board.json") or {}
+    if settings is None:
+        settings = values(store, sha, ["board.json"]).get("board.json") or {}
     flag = settings.get("push", True)
     if not isinstance(flag, bool):
         return "push is not true or false in board.json"
@@ -93,7 +60,7 @@ def push_blocked(store, sha):
 
 def forget(store):
     if store._rev_parse(REMOTE_REF):
-        store._git(["update-ref", "-d", REMOTE_REF])
+        store._git(["update-ref", "--no-deref", "-d", REMOTE_REF])
 
 
 def fetch_record(store, remote, names):
@@ -136,7 +103,13 @@ def merge_base(store, local, other):
 
 def merge_commit(store, name, local, other):
     base = merge_base(store, local, other)
-    changes, notes = merge_changes(store, base, local, other)
+    changes, notes, rows = merge_changes(store, base, local, other)
+    if rows:  # what this merge left out stays in the record for a week, so that check can show it
+        current = changes.get("merge-notes.json")
+        if current is None:
+            current = values(store, other, ["merge-notes.json"]).get("merge-notes.json")
+        at = project.now()
+        changes["merge-notes.json"] = union("merge-notes.json", current, {"conflicts": [dict(row, at=at) for row in rows]}, None)
     new_tree = store._write_tree(other, changes)
     message = "board: merge the remote record"
     if notes:
@@ -224,19 +197,22 @@ def _exchange(store):
             return "same"
         if other and not is_ancestor(store, other, local) and not merge_commit(store, name, local, other):
             continue  # the branch moved: nothing to merge yet, go round again
-        sha = store._rev_parse(ref)
+        sha, settings = tip_settings(store, ref)  # tip, marker and push: read from this one commit
         if not sha:
             return "failed: the record branch %s is gone" % name
-        blocked = push_blocked(store, sha)
+        if settings is None:
+            return "failed: the record branch holds something else"
+        blocked = push_blocked(store, sha, settings)
         if blocked:
             return "local only: " + blocked
-        if store._rev_parse(ref) != sha:
-            continue  # the branch moved meanwhile: go round again
         text = push(store, url, sha, target)
         if store.out_of_time():
             return "local only: out of time"
         if text is None:
-            return "pushed"
+            tip = store._rev_parse(ref)
+            if tip == sha or (tip and is_ancestor(store, sha, tip)):
+                return "pushed"
+            continue  # the local tip is no longer a descendant of what was pushed: go round again
         why = _why(text)
         if not _refused(text):
             return "failed: " + why

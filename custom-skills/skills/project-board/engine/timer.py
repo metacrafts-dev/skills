@@ -99,6 +99,7 @@ def _service(bin_dir):
         "\n"
         "[Service]\n"
         "Type=oneshot\n"
+        "KillMode=control-group\n"
         "Nice=15\n"
         "IOSchedulingClass=idle\n"
         "TimeoutStartSec=10min\n"
@@ -146,9 +147,20 @@ def _timer():
     )
 
 
-def _systemctl(kind, args, timeout=20):
+def _systemctl(kind, args, timeout=20, check=True):
     command = (["--user"] if kind == "user" else []) + list(args)
-    return project.run("systemctl", command, timeout=timeout)
+    return project.run("systemctl", command, timeout=timeout, check=check)
+
+
+def _running_ok(kind):
+    try:
+        active = _systemctl(kind, ["is-active", TIMER], timeout=10, check=False).strip().lower()
+        enabled = _systemctl(kind, ["is-enabled", TIMER], timeout=10, check=False).strip().lower()
+    except Exception:
+        return False
+    if active == "" and enabled == "" and os.environ.get("PROJECT_BOARD_DRY") == "1":
+        return True
+    return active == "active" and enabled in ("enabled", "active")
 
 
 def _linger_on(user):
@@ -198,13 +210,29 @@ def install():
     if _read(timer_path) != _timer():
         changed = _write(timer_path, _timer()) or changed
     note = _linger_note(kind)
+    from . import setup_extra
+    setup_extra.repair_link(paths)
     if not changed:
-        return "already there: the timer" + note
+        if _running_ok(kind):
+            return "already there: the timer" + note
+        try:
+            _systemctl(kind, ["daemon-reload"], check=False)
+            _systemctl(kind, ["enable", "--now", TIMER])
+        except Exception as exc:
+            return "needs you: the timer is not running and systemctl failed: %s" % exc
+        if not _running_ok(kind):
+            return "needs you: the timer is enabled but not active" + note
+        return "repaired the timer" + note
     try:
         _systemctl(kind, ["daemon-reload"])
         _systemctl(kind, ["enable", "--now", TIMER])
     except Exception as exc:
         return "needs you: the timer files are made but systemctl failed: %s" % exc
+    if not _running_ok(kind):
+        try:
+            _systemctl(kind, ["enable", "--now", TIMER])
+        except Exception as exc:
+            return "needs you: the timer is made but not active: %s" % exc
     return "made the timer" + note
 
 

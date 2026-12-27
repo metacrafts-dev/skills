@@ -40,7 +40,7 @@ def check_expected(read, wanted, skip=()):
             now = at(item, field)
             if value == ABSENT:
                 if now is not MISSING:
-                    raise ValueError("changed meanwhile: %s" % field)
+                    raise ValueError("the id is taken" if field == "id" else "changed meanwhile: %s" % field)
             elif now is MISSING or now != value:
                 raise ValueError("changed meanwhile: %s" % field)
 def told_id(op, changes):

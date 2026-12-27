@@ -3,12 +3,15 @@ import datetime
 import json
 import re
 
-from . import project as pj
+from . import project as pj, safe
 
 
 def clean(text):
-    """One line without a password in a URL, at most 300 characters."""
-    return re.sub(r"://[^/@\s]+@", "://", " ".join(str(text or "").split()))[:300]
+    """One line without a password in a URL or secret, at most 300 characters."""
+    line = safe.no_login(" ".join(str(text or "").split()))
+    cleaned, _hits = safe.clean(line)
+    line = cleaned if isinstance(cleaned, str) else line
+    return line[:300]
 
 
 def number(value):

@@ -56,11 +56,11 @@ def _parse_status(text):
     return changed
 
 
-def _facts(project, entry, all_paths, commit_times):
+def _facts(project, entry, all_paths, commit_times, status_args, unsafe):
     path = entry["path"]
     changed = []
-    if os.path.isdir(path):
-        args = ["--no-optional-locks", "-C", path, "status", "--porcelain=v1", "-z", "-uall", "--", "."]
+    if os.path.isdir(path) and not unsafe:
+        args = list(status_args) + ["--no-optional-locks", "-C", path, "status", "--porcelain=v1", "-z", "-uall", "--", "."]
         args.extend(_nested_excludes(path, all_paths))
         try:
             changed = _parse_status(pj.git(project, *args, timeout=5, check=False))
@@ -76,19 +76,21 @@ def _facts(project, entry, all_paths, commit_times):
         except OSError:
             pass
     return {"path": path, "branch": entry["branch"], "sha": entry["sha"],
-            "movedAt": _iso(max(moments)) if moments else None, "dirty": bool(changed)}
+            "movedAt": _iso(max(moments)) if moments else None, "dirty": None if unsafe else bool(changed)}
 
 
 def worktrees(project, commit_times=None):
     commit_times = commit_times or {}
     found = entries(project)
     all_paths = [entry["path"] for entry in found]
+    from .. import gitrun
+    safe, status_args = gitrun.filter_config(project)
     with ThreadPoolExecutor(max_workers=max(1, min(8, len(found)))) as pool:
-        futures = [pool.submit(_facts, project, entry, all_paths, commit_times) for entry in found]
+        futures = [pool.submit(_facts, project, entry, all_paths, commit_times, status_args, not safe) for entry in found]
         out = []
         for future in futures:
             try:
                 out.append(future.result())
             except Exception:
-                out.append({"path": "", "branch": None, "sha": None, "movedAt": None, "dirty": False})
+                out.append({"path": "", "branch": None, "sha": None, "movedAt": None, "dirty": None})
     return out

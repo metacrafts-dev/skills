@@ -92,8 +92,8 @@ class FinalSeamsTest(BoardTest):
             sync.sync(found, "tester")
         self.assertEqual(len(inbox.entries(found.id)), 1)
         self.assertEqual(len(store.all("notes/")), 1)
-        message = self._git(found.repo, "log", "-n", "1", "--format=%B", store.head()).strip()
-        self.assertIn("Request: " + entry["id"], message)
+        saved = store.read("requests.json") or {}
+        self.assertIn(entry["id"], saved)
         self.assertTrue(store.filed(entry["id"]))
         head = store.head()
         with CombineStub(), mock.patch.object(sync_sources, "adapters", return_value=[]), \

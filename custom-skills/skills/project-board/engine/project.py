@@ -9,9 +9,12 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 
 class GitError(RuntimeError):
     def __init__(self, stderr, returncode=None):
-        self.stderr = stderr
+        raw = stderr.strip() if isinstance(stderr, str) else str(stderr)
+        raw = safe.no_login(raw)
+        cleaned, _hits = safe.clean(raw)
+        text = cleaned if isinstance(cleaned, str) else raw
+        self.stderr = text
         self.returncode = returncode
-        text = stderr.strip() if isinstance(stderr, str) else str(stderr)
         super().__init__(text or "git failed")
 
 
@@ -88,10 +91,17 @@ def git(project, *args, input=None, env=None, timeout=20, check=True):
     return (result.stdout or "").rstrip("\n")
 
 
-def remote_url(project):
-    from . import access
-    return access.remote_url(project)
+def remote_url(project): return push_url(project)
 
+
+def push_url(project):
+    from . import access
+    return access.push_url(project)
+
+
+def address_hash(project):
+    from . import access
+    return access.address_hash(project)
 
 def roots(project):
     from . import access

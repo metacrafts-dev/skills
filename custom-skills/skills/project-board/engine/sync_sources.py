@@ -14,14 +14,36 @@ def _when(text):
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
+def _manifest():
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    path = os.path.join(root, "files.json")
+    if not os.path.exists(path):
+        return None
+    data = P.read_json(path, None)
+    if not isinstance(data, dict):
+        return set()
+    files = data.get("files") if isinstance(data.get("files"), dict) else data
+    if not isinstance(files, dict):
+        return set()
+    allowed = set()
+    for rel in files:
+        if isinstance(rel, str) and rel.startswith("engine/adapters/") and rel.endswith(".py"):
+            tail = rel[len("engine/adapters/"):]
+            if "/" not in tail and not tail.startswith("_"):
+                allowed.add(tail[:-3])
+    return allowed
+
+
 def adapters():
-    """Every adapter module of the folder that can detect and collect."""
+    """Every adapter module of the folder that can detect and collect; installed copies use files.json."""
     folder = os.path.join(os.path.dirname(os.path.realpath(__file__)), "adapters")
+    allowed = _manifest()
     out = []
     try: names = sorted(os.listdir(folder))
     except OSError: return out
     for filename in names:
         if not filename.endswith(".py") or filename.startswith("_"): continue
+        if allowed is not None and filename[:-3] not in allowed: continue
         try: mod = importlib.import_module("engine.adapters." + filename[:-3])
         except Exception: continue
         if hasattr(mod, "collect") and hasattr(mod, "detect"): out.append(mod)
@@ -41,7 +63,8 @@ def _read_source(found, name):
     if not isinstance(data, dict): return None
     facts = data.get("facts")
     note = data.get("note") if isinstance(data.get("note"), str) else ""
-    return {"facts": facts if isinstance(facts, dict) else {}, "at": data.get("at"), "ok": data.get("ok") is not False, "note": note}
+    return {"facts": facts if isinstance(facts, dict) else {}, "at": data.get("at"), "ok": data.get("ok") is not False,
+            "note": note, "for": data.get("for") if isinstance(data.get("for"), str) else None}
 
 
 def _write_source(found, name, data):
@@ -83,7 +106,7 @@ def _plan(found, board, parts, force, now_text):
         except (TypeError, ValueError): every = 600
         at = _when(old.get("at")) if old else None
         due = bool(force or old is None or at is None or (now_dt - at).total_seconds() >= every)
-        entry = {"name": name, "mod": mod, "settings": settings(board, raw, name, parts), "explicit": explicit, "old": old}
+        entry = {"name": name, "mod": mod, "raw": raw, "settings": settings(board, raw, name, parts), "explicit": explicit, "old": old}
         entries.append(entry)
         if due: tasks.append(entry)
     return entries, tasks
@@ -93,15 +116,22 @@ def _board_path():
     return os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "board")
 
 
-def _kill(proc):
-    """Kill a process and every child in its process group."""
-    if proc is None: return
-    try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    except OSError:
-        try: proc.kill()
+def _kill_group(pgid, proc=None):
+    """Kill a remembered process group and its leader; works after the leader was already reaped."""
+    if isinstance(pgid, int) and pgid > 0:
+        try: os.killpg(pgid, signal.SIGKILL)
         except OSError: pass
-    try: proc.wait(timeout=1)
-    except Exception: pass
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+        except OSError: pass
+        try: proc.wait(timeout=1)
+        except Exception: pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if stream is not None: stream.close()
+            except (OSError, ValueError): pass
 
 
 def _inline(found, task):
@@ -137,15 +167,18 @@ def _subprocess(found, task, deadline, slot):
     except OSError as exc:
         return {"error": str(exc)}
     slot["proc"] = proc
+    slot["pgid"] = proc.pid
     try:
         out, err = proc.communicate(json.dumps(payload), timeout=max(0.05, limit))
     except subprocess.TimeoutExpired:
-        _kill(proc)
+        _kill_group(slot["pgid"], proc)
         timed = remaining >= float(ADAPTER_TIMEOUT)
         return {"error": ("timed out after %s s" % ADAPTER_TIMEOUT) if timed else "out of time"}
     except Exception as exc:
-        _kill(proc)
+        _kill_group(slot["pgid"], proc)
         return {"error": str(exc) or exc.__class__.__name__}
+    finally:
+        _kill_group(slot.get("pgid"), proc)
     if not out or not out.strip():
         return {"error": (err or "").strip().splitlines()[-1][:300] if (err or "").strip() else "adapter gave no answer"}
     try:
@@ -186,16 +219,12 @@ def _run_tasks(found, tasks, deadline):
         for task in list(active):
             name = task["name"]
             if name in results:
-                # kill children that might still live in the process group
-                proc = task["slot"].get("proc")
-                if proc is not None and proc.poll() is not None:
-                    try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                    except OSError: pass
+                _kill_group(task["slot"].get("pgid"), task["slot"].get("proc"))
                 active.remove(task); continue
             if moment >= min(task["start"] + ADAPTER_TIMEOUT, deadline):
                 timed = moment - task["start"] >= ADAPTER_TIMEOUT
                 results[name] = {"error": ("timed out after %s s" % ADAPTER_TIMEOUT) if timed else "out of time"}
-                _kill(task["slot"].get("proc"))
+                _kill_group(task["slot"].get("pgid"), task["slot"].get("proc"))
                 active.remove(task)
         if not active and pending and time.monotonic() >= deadline:
             for task in pending: results[task["name"]] = {"error": "out of time"}
@@ -204,8 +233,41 @@ def _run_tasks(found, tasks, deadline):
     return results
 
 
+EMPTY_KEYS = {"testlogs": "runs", "lists": "lists", "guesses": "guesses"}
+
+
+def _source_for(found):
+    try:
+        from . import access
+        return access.address_hash(found)
+    except Exception:
+        return None
+
+
+def _configured(entry):
+    raw = entry.get("raw") if isinstance(entry.get("raw"), dict) else {}
+    name = entry["name"]
+    if name == "testlogs":
+        return isinstance(raw.get("glob"), str) and bool(raw.get("glob").strip())
+    if name == "lists":
+        return bool(raw.get("lists")) or "path" in raw
+    if name == "guesses":
+        return bool(raw.get("guesses")) or "file" in raw
+    return False
+
+
+def _note_for(entry, facts):
+    from . import sync_clean
+    raw = facts.get("note") if isinstance(facts.get("note"), str) else ""
+    key = EMPTY_KEYS.get(entry["name"])
+    if key and _configured(entry) and isinstance(facts.get(key), list) and not facts[key]:
+        return "nothing found with these settings"
+    return sync_clean.sanitize_text(raw) if raw else ""
+
+
 def collect(found, board, parts, force, now_text, deadline):
-    """{name: {"facts", "at", "ok", "note"}} for every source that is on; a source that fails keeps its last good facts."""
+    """{name: {"facts", "at", "ok", "note", "for"}} for every source; a failure keeps its last good facts."""
+    from . import sync_clean
     entries, tasks = _plan(found, board, parts, force, now_text)
     finished = _run_tasks(found, tasks, deadline)
     active = {}
@@ -218,11 +280,13 @@ def collect(found, board, parts, force, now_text, deadline):
                 _drop_source(found, name); continue
             if "error" in result:
                 source = {"facts": old.get("facts") if old else {}, "at": old.get("at") if old else None,
-                          "ok": False, "note": result["error"]}
+                          "ok": False, "note": sync_clean.sanitize_text(str(result["error"])),
+                          "for": old.get("for") if old else None}
             else:
-                source = {"facts": result["facts"], "at": now_text, "ok": True, "note": ""}
+                source = {"facts": result["facts"], "at": now_text, "ok": True,
+                          "note": _note_for(entry, result["facts"]), "for": _source_for(found)}
             _write_source(found, name, source)
-            active[name] = dict(source, _fresh=True) if source.get("ok", True) else source
+            active[name] = dict(source, _fresh=True) if source.get("ok", True) else dict(source)
             continue
         else:
             if old is None: continue

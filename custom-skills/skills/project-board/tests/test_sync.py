@@ -180,7 +180,14 @@ class SyncTest(BoardTest):
         inbox.put("other-id", "", "note", {"text": "keep me"}, "tester")
         inbox.put("bad-id", "", "setup", {"repo": os.path.join(self.root, "absent")}, "bad")
         calls = []
-        with mock.patch.object(setup, "run", side_effect=lambda path: calls.append(path) or []):
+        def fake_setup(path):
+            calls.append(path)
+            other = project.find(path)
+            project.register(other, "tester")
+            store_mod.Store(other).create(settings())
+            return []
+        with mock.patch.object(setup, "run", side_effect=fake_setup), \
+                mock.patch.object(sync, "sync", return_value={"ok": True}):
             results = sync.sync_all()
         self.assertEqual(calls, [repo])
         self.assertTrue(any(r.get("setup") == repo for r in results))

@@ -3,8 +3,9 @@ import difflib
 import json
 import os
 import re
-from datetime import datetime, timezone
+from . import cli_check_state as state
 from . import items, project as project_mod
+from .cli_check_state import age_minutes as _age_minutes, cut as _cut, inbox_lines, parse as _parse
 def snapshot(store, prefix):
     try:
         data = store.all(prefix)
@@ -69,33 +70,20 @@ def _stamp_at(checks, item_id):
 def _newest(*texts):
     times = [text for text in texts if _parse(text)]
     return max(times, key=_parse) if times else None
-def _parse(text):
-    if not isinstance(text, str):
-        return None
-    try:
-        moment = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
-def _age_minutes(text, now):
-    moment = _parse(text)
-    if not moment or not now:
-        return None
-    return (now - moment).total_seconds() / 60.0
-def _cut(text, limit=240):
-    flat = " ".join(str(text if text is not None else "").split())
-    return flat if len(flat) <= limit else flat[:limit - 4].rstrip() + "..."
-def _timer_lines():
+def _timer_lines(sync_data=None, now_dt=None):
+    """The timer: what sync.json says about its last tick when it says anything, else what the system says."""
+    if isinstance(sync_data, dict) and isinstance(sync_data.get("lastTimer"), str):
+        return state.timer_lines(sync_data, now_dt)
     try:
         from . import timer
-        state = timer.state()
+        running = timer.state()
     except Exception:
         try:
             active = project_mod.run("systemctl", ["is-active", "project-board.timer"]).strip() == "active"
         except Exception:
             active = False
         return [] if active else ["The timer is stopped. Run: board setup"]
-    if isinstance(state, dict) and not state.get("active"):
+    if isinstance(running, dict) and not running.get("active"):
         return ["The timer is stopped. Run: board setup"]
     return []
 def _data_times(data):
@@ -226,8 +214,9 @@ def run(project, store, now=None, by=None):
     by = by or project_mod.tool()
     now_dt = _parse(now)
     lines = []
-    lines.extend(_timer_lines())
     sync_data, sources = _state_facts(project)
+    lines.extend(state.sending_lines(project, sync_data))  # sending, saves that wait, saves that were refused
+    lines.extend(_timer_lines(sync_data, now_dt))
     if isinstance(sync_data, dict) and sync_data.get("ok") is False and sync_data.get("note"):
         lines.append(_cut("The last refresh failed: %s" % sync_data.get("note")))
     newest = _newest_fact_time(sync_data, sources)
@@ -236,6 +225,7 @@ def run(project, store, now=None, by=None):
     elif (_age_minutes(newest, now_dt) or 0) > 10:
         lines.append("The refresh stopped: the facts are older than 10 minutes.")
     lines.extend(_allow_lines(sources))
+    lines.extend(state.merge_lines(store, now_dt))
     decisions = [v for v in snapshot(store, "decisions/").values() if isinstance(v, dict) and v.get("id")]
     parts = [v for v in snapshot(store, "parts/").values() if isinstance(v, dict) and v.get("id")]
     board = store.read("board.json")

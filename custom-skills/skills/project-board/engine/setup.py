@@ -83,10 +83,18 @@ def _settings(found):
         "limits": dict(LIMITS), "push": True,
     }
 
+def _target_ok(root):
+    if os.path.isfile(os.path.join(root, "files.json")):
+        return setup_extra.verify(root)[0]
+    if os.path.basename(os.path.dirname(os.path.realpath(root))) == "engine":
+        return False
+    return os.path.isfile(os.path.join(root, "engine", "cli.py")) and os.path.isfile(os.path.join(root, "board"))
+
+
 def _link(found):
     paths = P.paths()
     root = _root()
-    installed = setup_extra.engine_copy(root)
+    installed = setup_extra.resolve_install(root)
     source = os.path.join(installed, "board")
     folder = paths["bin"]
     os.makedirs(folder, exist_ok=True)
@@ -105,10 +113,11 @@ def _link(found):
         target = link
     if target is not None:
         theirs_root = os.path.dirname(os.path.realpath(target))
-        theirs = vtuple(_version(theirs_root))
-        ours = vtuple(_version(root) or VERSION)
-        if theirs and ours < theirs:
-            return "already there: the board link"
+        if _target_ok(theirs_root):
+            theirs = vtuple(_version(theirs_root))
+            ours = vtuple(_version(root) or VERSION)
+            if theirs and ours < theirs:
+                return "already there: the board link"
     temp = os.path.join(folder, ".board-link-%d" % os.getpid())
     try:
         if os.path.lexists(temp):
@@ -137,15 +146,16 @@ def _timer_line():
     old = old if isinstance(old, dict) else {}
     other = old.get("path")
     if not (isinstance(other, str) and vtuple(_version(other)) > vtuple(VERSION)):
-        installed = os.path.join(P.paths()["home"], "engine", VERSION)
-        data = {"version": VERSION, "path": installed if os.path.isdir(installed) else _root(), "timer": kind}
+        installed = setup_extra.previous_good(P.paths()["home"]) or os.path.join(P.paths()["home"], "engine", VERSION)
+        data = {"version": VERSION, "path": installed if os.path.isdir(installed) else _root(), "timer": kind,
+                "source": _root()}
         if old.get("timer") is not None and kind is None:
             data["timer"] = old.get("timer")
         if old != data:
             P.write_json(path, data)
     if result == "none":
         return "needs you: no systemd timer on this computer; start a timer that runs board sync --all"
-    if result.startswith(("made", "already there", "needs you")):
+    if result.startswith(("made", "already there", "repaired", "needs you")):
         return result
     return "made the timer: %s" % result
 

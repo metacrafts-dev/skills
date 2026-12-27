@@ -7,7 +7,6 @@ import os
 import re
 import sys
 
-
 def _read_version(root):
     for rel in ("engine/__init__.py", "engine/VERSION", "VERSION"):
         path = os.path.join(root, rel)
@@ -20,16 +19,95 @@ def _read_version(root):
             match = re.search(r"VERSION\s*=\s*[\"']([^\"']+)[\"']", text)
             if match:
                 return match.group(1)
-        else:
-            words = text.strip().split()
-            if words:
-                return words[0].lstrip("v")
+        elif text.strip().split():
+            return text.strip().split()[0].lstrip("v")
     return None
 
+def _vtuple(value): return tuple(int(part) for part in re.findall(r"\d+", str(value or "")))
 
-def _vtuple(value):
-    return tuple(int(part) for part in re.findall(r"\d+", str(value or "")))
+def _home_dir():
+    return os.environ.get("PROJECT_BOARD_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state", "project-board")
 
+def _verify_root(root):
+    """Does files.json name exactly the files present with the same sha256 hashes?"""
+    import hashlib
+    try:
+        with open(os.path.join(root, "files.json"), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    files = data.get("files") if isinstance(data, dict) and isinstance(data.get("files"), dict) else data
+    if not isinstance(files, dict) or not files:
+        return False
+    files = {str(key): str(value) for key, value in files.items() if isinstance(key, str) and isinstance(value, str)}
+    actual = {}
+    for base, folders, names in os.walk(root, followlinks=False):
+        for name in [n for n in folders if os.path.islink(os.path.join(base, n))]:
+            folders.remove(name)
+            names.append(name)
+        folders[:] = sorted(name for name in folders if name != "__pycache__")
+        for name in sorted(names):
+            if name.endswith(".pyc"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            if rel == "files.json": continue
+            if os.path.islink(path):
+                actual[rel] = "link:" + os.readlink(path)
+                continue
+            if not os.path.isfile(path): continue
+            digest = hashlib.sha256()
+            try:
+                with open(path, "rb") as handle:
+                    for chunk in iter(lambda: handle.read(65536), b""):
+                        digest.update(chunk)
+            except OSError:
+                return False
+            actual[rel] = digest.hexdigest()
+    if set(actual) != set(files):
+        return False
+    return all(actual[rel] == expected for rel, expected in files.items())
+
+def _exec_board(root):
+    env = dict(os.environ, PROJECT_BOARD_HANDOFF="1")
+    target = os.path.join(root, "board")
+    if os.path.isfile(target):
+        os.execve(sys.executable, [sys.executable, target] + sys.argv[1:], env)
+
+def _check_self(skill_dir):
+    """An installed copy must match its files.json; otherwise run a previous good copy or the source tree."""
+    manifest = os.path.isfile(os.path.join(skill_dir, "files.json"))
+    installed = os.path.basename(os.path.dirname(os.path.realpath(skill_dir))) == "engine"
+    if not manifest and not installed:
+        return
+    if _verify_root(skill_dir):
+        return
+    home = _home_dir()
+    parent = os.path.join(home, "engine")
+    parent_real = os.path.realpath(parent)
+    candidates = []
+    try:
+        names = [name for name in os.listdir(parent)
+                 if os.path.isdir(os.path.join(parent, name)) and not name.startswith(".")]
+        candidates += [os.path.join(parent, name) for name in sorted(names, key=lambda item: (_vtuple(item), item), reverse=True)]
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(home, "engine.json"), "r", encoding="utf-8") as handle:
+            info = json.load(handle)
+        source = info.get("source") if isinstance(info, dict) else None
+        if isinstance(source, str) and os.path.realpath(source) != os.path.realpath(skill_dir):
+            candidates.append(_root(source, home, os.path.join(home, "engine.json")))
+    except (OSError, ValueError):
+        pass
+    for candidate in candidates:
+        if not candidate or os.path.realpath(candidate) == os.path.realpath(skill_dir):
+            continue
+        installed = os.path.dirname(os.path.realpath(candidate)) == parent_real
+        if (installed or os.path.isfile(os.path.join(candidate, "files.json"))) and not _verify_root(candidate):
+            continue
+        if os.path.isfile(os.path.join(candidate, "board")) and os.path.isfile(os.path.join(candidate, "engine", "__init__.py")):
+            _exec_board(candidate)
 
 def _root(path, home, config):
     raw = os.path.expanduser(path.strip())
@@ -45,12 +123,10 @@ def _root(path, home, config):
             return os.path.dirname(base)
     return None
 
-
 def _handover(skill_dir):
     if os.environ.get("PROJECT_BOARD_HANDOFF"):
         return
-    home = os.environ.get("PROJECT_BOARD_HOME") or os.path.join(
-        os.path.expanduser("~"), ".local", "state", "project-board")
+    home = _home_dir()
     config = os.path.join(home, "engine.json")
     try:
         with open(config, "r", encoding="utf-8") as handle:
@@ -65,6 +141,8 @@ def _handover(skill_dir):
     target = _root(path, home, config)
     if not target or os.path.realpath(target) == os.path.realpath(skill_dir):
         return
+    if not _verify_root(target):
+        return
     ours = _read_version(skill_dir)
     theirs = _read_version(target)
     if not ours or not theirs or _vtuple(theirs) <= _vtuple(ours):
@@ -76,7 +154,6 @@ def _handover(skill_dir):
         os.execve(sys.executable, [sys.executable, target_board] + sys.argv[1:], env)
     code = "import sys; sys.path.insert(0, sys.argv.pop(1)); from engine import cli; sys.exit(cli.main())"
     os.execve(sys.executable, [sys.executable, "-c", code, target] + sys.argv[1:], env)
-
 
 def _run_allow(rest):
     from engine import project
@@ -95,12 +172,43 @@ def _run_allow(rest):
     except Exception as exc:
         print("Refused: %s" % exc)
         return 1
-    for line in lines or []:
-        print(line)
+    for line in lines or []: print(line)
     return 0
 
+def _pdeathsig():
+    """Ask Linux to kill this adapter when its parent (the refresh) dies; ignore when not offered."""
+    try:
+        import ctypes, signal as sig
+        if not sys.platform.startswith("linux"):
+            return
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl(1, int(sig.SIGKILL), 0, 0, 0)
+    except Exception:
+        pass
+
+def _adapter_allowed(root, name, module_path):
+    path = os.path.join(root, "files.json")
+    if not os.path.exists(path):
+        return True
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    files = data.get("files") if isinstance(data, dict) and isinstance(data.get("files"), dict) else data
+    if not isinstance(files, dict):
+        return False
+    allowed = {rel for rel in files if isinstance(rel, str) and rel.startswith("engine/adapters/") and rel.endswith(".py") and "/" not in rel[len("engine/adapters/"):]}
+    if module_path:
+        try:
+            rel = os.path.relpath(os.path.realpath(module_path), os.path.realpath(root)).replace(os.sep, "/")
+        except ValueError:
+            return False
+        return rel in allowed
+    return ("engine/adapters/%s.py" % name.replace("-", "_")) in allowed
 
 def _adapter(rest):
+    _pdeathsig()
     if len(rest) != 1:
         print("Usage: board _adapter <name>", file=sys.stderr)
         return 2
@@ -114,12 +222,14 @@ def _adapter(rest):
     except ValueError:
         print(json.dumps({"error": "settings must be JSON"}))
         return 0
-    if not isinstance(settings, dict):
-        settings = {}
+    if not isinstance(settings, dict): settings = {}
     protocol = settings.pop("_adapter_protocol", None)
     before = settings.pop("_before", None)
     detect_flag = settings.pop("_detect", True)
     module_path = settings.pop("_module_path", None)
+    if not _adapter_allowed(skill_dir, name, module_path):
+        print(json.dumps({"error": "adapter is not in files.json"}))
+        return 0
     from engine import project
     found = project.find(os.getcwd())
     if found is None:
@@ -154,7 +264,6 @@ def _adapter(rest):
         print(json.dumps(result["facts"] if result.get("active") else result, ensure_ascii=False))
     return 0
 
-
 def _maybe_refresh(argv):
     if not argv or argv[0] not in ("check", "show", "where"):
         return
@@ -169,8 +278,8 @@ def _maybe_refresh(argv):
     except Exception:
         pass
 
-
 skill_dir = os.path.dirname(os.path.realpath(__file__))
+_check_self(skill_dir)
 sys.path.insert(0, skill_dir)
 _handover(skill_dir)
 from engine import cli
@@ -183,4 +292,7 @@ if __name__ == "__main__":
         sys.exit(_adapter(argv[1:]))
     code = cli.main()
     _maybe_refresh(argv)
+    if code == 0 and argv and argv[0] == "sync" and "--all" not in argv:
+        from engine import sync_report
+        code = sync_report.command_exit()
     sys.exit(code)

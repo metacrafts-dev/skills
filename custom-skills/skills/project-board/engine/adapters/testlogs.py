@@ -3,9 +3,8 @@ import datetime
 import glob as globmod
 import os
 import re
-import stat
 
-from .. import filecap
+from .. import filecap, mdtext
 
 NAME = "testlogs"
 EVERY = 120
@@ -80,33 +79,32 @@ def _name(regex, path, repo):
     return os.path.basename(path)
 
 
-def _tail(path):
-    raw = filecap.tail_bytes(path)
-    return None if raw is None else raw.decode("utf-8", "replace")
-
-
 def collect(project, settings, before):
     cfg = _config(settings)
     pattern = cfg.get("glob")
     if not isinstance(pattern, str) or not pattern.strip() or len(pattern) > filecap.MAX_PATTERN:
         return {"runs": []}
+    deny = mdtext.settings_deny(settings)
     full = pattern if os.path.isabs(pattern) else os.path.join(project.repo, pattern)
     files = []
     for path in globmod.glob(full, recursive=True):
-        real = filecap.allowed_path(project, path, pattern)
         try:
-            info = os.stat(real)
+            raw = filecap.open_read(project, path, deny)
+        except filecap.Denied:
+            raise RuntimeError(filecap.denied_message(pattern))
+        if raw is None:
+            continue
+        try:
+            info = os.stat(path)
         except OSError:
             continue
-        if not stat.S_ISREG(info.st_mode):
-            continue
-        files.append((info.st_mtime, os.path.abspath(path), real))
+        files.append((info.st_mtime, os.path.abspath(path), raw))
     files.sort(key=lambda item: (item[0], item[1]), reverse=True)
     pass_re, fail_re = _pattern(cfg, "pass"), _pattern(cfg, "fail")
     commit_re, name_re = _pattern(cfg, "commit"), _pattern(cfg, "name")
     runs = []
-    for mtime, path, real in files[:LIMIT]:
-        text = _tail(real)
+    for mtime, path, raw in files[:LIMIT]:
+        text = raw.decode("utf-8", "replace")
         if text is None:
             continue
         text = filecap.cut_lines(text)

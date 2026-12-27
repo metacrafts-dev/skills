@@ -190,6 +190,59 @@ def reject(entry, why=None, data=None, legacy=None):
     return target
 
 
+def quarantined(project_id):
+    """Every request of one project that could not be carried out, with the reason; oldest first."""
+    project_id = _valid(project_id)
+    if not os.path.lexists(os.path.join(project.paths()["inbox"], project_id)):
+        return []
+    bad = os.path.join(_folder(project_id), "bad")
+    try:
+        names = sorted(os.listdir(bad))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        if name.startswith("."):
+            continue
+        data = _read(os.path.join(bad, name))
+        if data is None:
+            continue
+        entry = _entry(project_id, name, data)
+        entry["why"] = data.get("why") if isinstance(data.get("why"), str) else "refused"
+        found.append(entry)
+    return found
+
+
+def retry(project_id, name):
+    """Put one refused request back into the inbox; False when there is no such request. Nothing is ever lost:
+    the request is written back first and only then taken out of bad/."""
+    project_id = _valid(project_id)
+    folder = _folder(project_id)
+    wanted = os.path.basename(str(name or ""))
+    if not wanted or wanted in (".", "..") or os.path.lexists(os.path.join(folder, wanted)):
+        return False
+    bad = os.path.join(folder, "bad")
+    try:
+        names = sorted(os.listdir(bad))
+    except OSError:
+        return False
+    source = next((candidate for candidate in names if candidate == wanted or candidate.startswith(wanted + "-")), None)
+    data = _read(os.path.join(bad, source)) if source else None
+    if data is None:
+        return False
+    for key in ("why", "id", "project"):
+        data.pop(key, None)
+    target = wanted if wanted.endswith(".json") else wanted + ".json"
+    if os.path.lexists(os.path.join(folder, target)):
+        target = "%s-%08x.json" % (target[:-5], random.getrandbits(32))
+    project.write_json(os.path.join(folder, target), data)
+    try:
+        os.unlink(os.path.join(bad, source))
+    except OSError:
+        return False
+    return True
+
+
 def take(project_id):
     """Every waiting request of one project as entries with an id (the file name), oldest first.
 

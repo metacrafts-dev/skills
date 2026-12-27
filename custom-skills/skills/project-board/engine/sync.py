@@ -1,16 +1,13 @@
 """One refresh of a project: lock, inbox, exchange, adapters, build, changes, render, ring."""
-import dataclasses, fcntl, json, os, subprocess, sys, time
-from datetime import datetime, timedelta, timezone
-from . import VERSION, project as P, sync_clean, sync_inbox, sync_sources
+import dataclasses, fcntl, os, subprocess, sys, time
+from datetime import datetime, timezone
+from . import VERSION, project as P, sync_clean, sync_inbox, sync_report, sync_sources
 
-PROJECT_TIME, KEEP_IDS, CHANGE_DAYS, TIMER_MINUTES, STALE_MINUTES = 90, 500, 14, 10, 2
+PROJECT_TIME, TIMER_MINUTES, STALE_MINUTES = 90, 10, 2
 
 
 def _when(text):
-    if not isinstance(text, str): return None
-    try: moment = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError: return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    return sync_report.when(text)
 
 
 def _state(found):
@@ -72,57 +69,25 @@ def stale_refresh(found, seconds=STALE_MINUTES * 60):
     return True
 
 
-def _changes_path(found): return os.path.join(found.state_dir, "changes.jsonl")
-
-
-def _append_changes(found, changes, now_text):
-    path, entries, raw = _changes_path(found), [], b""
-    try:
-        with open(path, "rb") as handle: raw = handle.read()
-    except OSError: pass
-    text = raw.decode("utf-8", "replace")
-    for line in text.splitlines():
-        try: value = json.loads(line)
-        except ValueError: continue
-        if isinstance(value, dict): entries.append(value)
-    seen = {str(item.get("id")) for item in entries[-KEEP_IDS:] if item.get("id") not in (None, "")}
-    added = []
-    for item in changes or []:
-        if not isinstance(item, dict): continue
-        ident = item.get("id")
-        if ident not in (None, "") and str(ident) in seen: continue
-        if ident not in (None, ""): seen.add(str(ident))
-        added.append(item)
-    if added:
-        os.makedirs(found.state_dir, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as handle:
-            if text and not text.endswith("\n"): handle.write("\n")
-            for item in added: handle.write(json.dumps(item, sort_keys=True, ensure_ascii=False) + "\n")
-    cutoff = (_when(now_text) or datetime.now(timezone.utc)) - timedelta(days=CHANGE_DAYS)
-    recent = [(moment, item) for item in entries + added for moment in [_when(item.get("at"))] if moment and moment >= cutoff]
-    recent.sort(key=lambda pair: pair[0], reverse=True)
-    keys = ("at", "kind", "part", "text", "label", "url")
-    return [{key: item.get(key) for key in keys} for _moment, item in recent]
-
-
-def _write_sync(found, data, from_timer):
-    """sync.json: what this run did, the version that ran it, and when the timer last ran."""
+def _write_sync(found, data, from_timer, exchange=None):
+    """sync.json: what this run did, the exchange result, pending saves, the version and lastTimer."""
     path = os.path.join(found.state_dir, "sync.json")
     old = P.read_json(path, None)
     old = old if isinstance(old, dict) else {}
     data = dict(data)
     data["version"] = VERSION
     data["lastTimer"] = P.now() if from_timer else (old.get("lastTimer") if isinstance(old.get("lastTimer"), str) else None)
+    if exchange is None and isinstance(old.get("exchange"), dict):
+        exchange = old.get("exchange")
+    if isinstance(exchange, dict):
+        result = sync_clean.sanitize_text(str(exchange.get("result") or ""))
+        data["exchange"] = dict(exchange, result=result)
+    pending, quarantined = sync_inbox.status(found.id)
+    data["pending"] = pending
+    data["quarantined"] = quarantined
+    if isinstance(data.get("note"), str):
+        data["note"] = sync_clean.sanitize_text(data["note"])
     P.write_json(path, data)
-
-
-def _timer_stopped(found, now_text):
-    """A refresh started by a command sees that the timer has not run for 10 minutes; None when it has."""
-    old = P.read_json(os.path.join(found.state_dir, "sync.json"), None)
-    last = old.get("lastTimer") if isinstance(old, dict) else None
-    moment, now = _when(last), _when(now_text)
-    if not moment or not now or (now - moment).total_seconds() <= TIMER_MINUTES * 60: return None
-    return "the timer has not run since %s" % last
 
 
 def _exchange(store, deadline):
@@ -141,18 +106,24 @@ def _render(found, page, record, facts, deadline):
 
 
 def _repo_valid(found):
-    """The saved repo path exists, its common dir is the saved one, and its root commits overlap roots."""
+    """(valid, why): saved repo path, common dir and main-history roots must still match."""
     record = P.read_json(os.path.join(found.home, "projects", found.id + ".json"), None)
     saved = record.get("roots") if isinstance(record, dict) else None
     ok, _common, current = P.identity(found)
     if not ok:
-        return False
+        return False, "the repository is not the registered one"
     if not isinstance(saved, list):
-        return False
+        return False, "the registration has no roots"
     saved = [item for item in saved if isinstance(item, str) and item]
     if not saved:
-        return not current
-    return bool(set(saved) & set(current))
+        return False, "the registration has no roots to compare"
+    if not current:
+        from . import access
+        _roots, reason = access.roots_detail(found)
+        return False, reason or "no root commits could be read"
+    if not set(saved) & set(current):
+        return False, "the repository has unrelated history"
+    return True, ""
 
 
 def _round(found, by, force, deadline, from_timer):
@@ -162,18 +133,35 @@ def _round(found, by, force, deadline, from_timer):
         _write_sync(found, result, from_timer); return result
     from . import store as store_mod
     store = store_mod.Store(found)
+    now_text = P.now()
+    old_sync = P.read_json(os.path.join(found.state_dir, "sync.json"), None)
+    old_sync = old_sync if isinstance(old_sync, dict) else {}
+    pre_record, _pre_hits = sync_clean.clean_record(store.all()) if store.branch() else ({}, [])
+    pre_board = pre_record.get("board.json") if isinstance(pre_record.get("board.json"), dict) else {}
+    pre_parts = [pre_record[path] for path in sorted(pre_record) if path.startswith("parts/") and isinstance(pre_record[path], dict)]
+    pre_collected = bool(store.branch())
+    active = sync_sources.collect(found, pre_board, pre_parts, force, now_text, deadline) if pre_collected else {}
+    vis_facts = {}
+    gh_source = active.get("github")
+    if isinstance(gh_source, dict) and gh_source.get("_fresh") is True and gh_source.get("ok", True):
+        if isinstance(gh_source.get("facts"), dict):
+            vis_facts["github"] = gh_source["facts"]
+    from . import access
+    access.refresh_visibility(found, vis_facts)
     exchange = _exchange(store, deadline)
+    exchange = sync_clean.sanitize_text(exchange) if isinstance(exchange, str) else exchange
+    ex_info = sync_report.exchange_info(exchange, old_sync, now_text)
     if not store.branch():
-        result = {"ok": False, "at": P.now(), "note": "This project has no board yet. Run: board setup"}
-        _write_sync(found, result, from_timer); return result
+        result = {"ok": False, "at": now_text, "note": "This project has no board yet. Run: board setup"}
+        _write_sync(found, result, from_timer, ex_info); return result
     if time.monotonic() >= deadline:
-        result = {"ok": False, "at": P.now(), "note": "out of time"}
-        _write_sync(found, result, from_timer); return result
+        result = {"ok": False, "at": now_text, "note": "out of time"}
+        _write_sync(found, result, from_timer, ex_info); return result
     record, record_hits = sync_clean.clean_record(store.all())
     board = record.get("board.json") if isinstance(record.get("board.json"), dict) else {}
-    now_text = P.now()
     parts = [record[path] for path in sorted(record) if path.startswith("parts/") and isinstance(record[path], dict)]
-    active = sync_sources.collect(found, board, parts, force, now_text, deadline)
+    if not pre_collected:
+        active = sync_sources.collect(found, board, parts, force, now_text, deadline)
     hits = list(record_hits) + sync_clean.clean_active(active)
     sync_clean.update_visibility(found, active)
     checks = P.read_json(os.path.join(found.state_dir, "checks.json"), {})
@@ -194,22 +182,22 @@ def _round(found, by, force, deadline, from_timer):
     changes, more = sync_clean.clean(changes if isinstance(changes, list) else []); hits.extend(more)
     if snapshot is not None:
         snapshot, more = sync_clean.clean(snapshot); hits.extend(more)
-    page["changes"] = _append_changes(found, changes, now_text)
+    page["changes"] = sync_report.append_changes(found, changes, now_text)
     if not isinstance(page.get("smaller"), dict):
         page["smaller"] = {"count": 0, "since": None, "text": None}
-    if problems or hits:
+    failed, _why = sync_report.exchange_result(exchange)
+    since = sync_report.failure_since(old_sync, exchange, now_text)
+    failure_text = sync_report.exchange_failure(exchange, since) if failed else None
+    timer_line = sync_report.timer_sentence(found, now_text) if not from_timer else None
+    pending, quarantined = sync_inbox.status(found.id)
+    empty_notes = ["nothing found with these settings" for _name, source in sorted(active.items())
+                   if source.get("note") == "nothing found with these settings"]
+    extra_risks = sync_report.page_risks(problems, hits, pending, quarantined, failure_text, timer_line, empty_notes)
+    if extra_risks:
         risks = page.get("risks") if isinstance(page.get("risks"), list) else []
-        if problems:
-            risks.append({"what": "%d saved %s could not be filed" % (len(problems), "item" if len(problems) == 1 else "items"),
-                          "why": "; ".join(problems), "label": None, "url": None})
-        if hits:
-            risks.append({"what": "A text was hidden", "why": "looks like a secret", "label": None, "url": None})
-        page["risks"] = risks
+        page["risks"] = risks + extra_risks
     _render(found, page, record, facts, deadline)
-    stopped = exchange if isinstance(exchange, str) and exchange.startswith("failed:") else None
-    if active and all(not source.get("ok", True) for source in active.values()):
-        stopped = stopped or "all sources failed"
-    if stopped is None and not from_timer: stopped = _timer_stopped(found, now_text)
+    stopped = sync_report.ring_stopped(exchange, since, timer_line, now_text)
     remaining = deadline - time.monotonic()
     board_name = board.get("name") if isinstance(board, dict) and isinstance(board.get("name"), str) and board.get("name").strip() else None
     message_found = dataclasses.replace(found, name=board_name) if board_name and board_name != found.name else found
@@ -220,7 +208,7 @@ def _round(found, by, force, deadline, from_timer):
     except Exception: pass
     meta = page.get("meta") if isinstance(page.get("meta"), dict) else {}
     _write_sync(found, {"at": now_text, "by": by, "ok": True, "exchange": exchange, "sources": sources,
-                        "recordBehind": meta.get("recordBehind")}, from_timer)
+                        "recordBehind": meta.get("recordBehind")}, from_timer, ex_info)
     if snapshot is not None: P.write_json(os.path.join(found.state_dir, "previous.json"), snapshot)
     return {"ok": True, "at": now_text, "exchange": exchange, "sources": sources, "changes": len(changes or [])}
 
@@ -228,8 +216,9 @@ def _round(found, by, force, deadline, from_timer):
 def sync(found, by=None, force=False, from_timer=False):
     """Refresh one project; returns a dict and leaves a wish in again when another holder has the lock."""
     by = by or P.tool()
-    if not _repo_valid(found):
-        return _mark_missing(found)
+    valid, why = _repo_valid(found)
+    if not valid:
+        return _mark_missing(found, why)
     _touch_again(found)
     deadline = time.monotonic() + PROJECT_TIME
     while True:
@@ -241,7 +230,7 @@ def sync(found, by=None, force=False, from_timer=False):
                 _remove_again(found)
                 try: result = _round(found, by, force, deadline, from_timer)
                 except Exception as exc:
-                    result = {"ok": False, "at": P.now(), "note": str(exc) or exc.__class__.__name__}
+                    result = {"ok": False, "at": P.now(), "note": sync_clean.sanitize_text(str(exc) or exc.__class__.__name__)}
                     try: _write_sync(found, result, from_timer)
                     except Exception: pass
                 if not os.path.exists(_again(found)) or time.monotonic() >= deadline: break
@@ -252,10 +241,13 @@ def sync(found, by=None, force=False, from_timer=False):
         return result if isinstance(result, dict) else {"ok": True, "at": P.now()}
 
 
-def _mark_missing(found):
+def _mark_missing(found, why=None):
     old = P.read_json(os.path.join(found.state_dir, "sync.json"), None); old = old if isinstance(old, dict) else {}
     since = old.get("notFoundSince") if isinstance(old.get("notFoundSince"), str) else P.now()
-    data = {"at": P.now(), "ok": False, "notFoundSince": since, "note": "not found since %s" % since}
+    note = "not found since %s" % since
+    if why:
+        note += ": %s" % why
+    data = {"at": P.now(), "ok": False, "notFoundSince": since, "note": note}
     try: _write_sync(found, data, True)
     except OSError: pass
     return data
@@ -274,7 +266,7 @@ def sync_all():
             value = sync(found, P.tool(), from_timer=True)
             results.append(dict(value, id=found.id) if isinstance(value, dict) else {"id": found.id, "ok": True})
         except Exception as exc:
-            try: _write_sync(found, {"at": P.now(), "ok": False, "note": str(exc) or exc.__class__.__name__}, True)
+            try: _write_sync(found, {"at": P.now(), "ok": False, "note": sync_clean.sanitize_text(str(exc) or exc.__class__.__name__)}, True)
             except Exception: pass
-            results.append({"id": found.id, "ok": False, "note": str(exc)})
+            results.append({"id": found.id, "ok": False, "note": sync_clean.sanitize_text(str(exc))})
     return results

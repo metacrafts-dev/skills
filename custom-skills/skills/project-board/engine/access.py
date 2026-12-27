@@ -7,20 +7,35 @@ def _p():
     return project
 
 
+def _g():
+    from . import sync_guard
+    return sync_guard
+
+
 def remote_url(project):
-    """The address of the remote the board uses, as it is written down; None when there is none."""
-    names = _p().git(project, "remote", check=False).split()
-    if not names:
-        return None
-    remote = "origin" if "origin" in names else sorted(names)[0]
-    lines = _p().git(project, "config", "--get", "remote.%s.url" % remote, check=False).strip().splitlines()
-    return lines[0].strip() if lines else None
+    """The address the board pushes to (git remote get-url --push), or None when there is none."""
+    return _g().push_url(project)
+
+
+def push_url(project):
+    return _g().push_url(project)
+
+
+def address_hash(project):
+    return _g().address_hash(project)
+
+
+def refresh_visibility(project, facts=None):
+    return _g().refresh_visibility(project, facts)
 
 
 def roots(project):
-    """At most five root commit ids of the repository, as saved with the registration."""
-    out = _p().git(project, "rev-list", "--max-parents=0", "--all", check=False, timeout=10)
-    return [line.strip() for line in out.split() if line.strip()][:5]
+    """At most five root commit ids of the main history, as saved with the registration."""
+    return _g().roots_detail(project)[0]
+
+
+def roots_detail(project):
+    return _g().roots_detail(project)
 
 
 def identity(project):
@@ -144,10 +159,13 @@ def allow(project, pattern=None):
     entry = data.get(pid)
     entry = dict(entry) if isinstance(entry, dict) else {}
     if pattern is None:
-        entry["push"] = True
+        address = _g().address_hash(project)
+        if not address:
+            raise ValueError("There is no remote push address to allow.")
+        entry["push"] = address
         data[pid] = entry
         _p().write_json(path, data)
-        return ["Allowed: pushing for project %s." % pid]
+        return ["Allowed: pushing for project %s to this remote address." % pid]
     if not isinstance(pattern, str) or not pattern.strip() or not os.path.isabs(pattern):
         raise ValueError("An allowance is an absolute folder pattern, for example /home/me/notes/*")
     if ".." in pattern.split("/"):
@@ -163,16 +181,7 @@ def allow(project, pattern=None):
 
 
 def may_push(project):
-    """(True, "") only when the project is known private, or an allowance names it under push."""
-    record_path = os.path.join(project.home or _p().paths()["home"], "projects", project.id + ".json")
-    record = _p().read_json(record_path, None)
-    public = record.get("public") if isinstance(record, dict) else None
-    if public is True:
-        return False, "the project is public"
-    if public is False:
-        return True, ""
-    if _allow_entry(project.id).get("push") is True:
-        return True, ""
-    return False, "it is unknown whether this project is public"
+    """(True, "") only for a private address checked within 30 minutes, or an allowance naming its hash."""
+    return _g().may_push(project)
 
 

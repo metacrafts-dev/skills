@@ -3,7 +3,7 @@ import fcntl, hashlib, json, os, shutil, subprocess, sys, time, types
 from unittest import mock
 from tests.base import BOARD, BoardTest, SKILL_ROOT
 from tests.test_sync import CombineStub, settings
-from engine import cli, combine, inbox, project, ring, setup, store as store_mod, sync, sync_sources
+from engine import cli, combine, inbox, project, ring, setup, store as store_mod, sync, sync_inbox, sync_sources
 
 
 class Fixes2SyncTest(BoardTest):
@@ -19,38 +19,41 @@ class Fixes2SyncTest(BoardTest):
     def test_inbox_stays_until_success_then_rejects_after_five_or_refusal(self):
         found = self.board_for(self.repo())
         inbox.put(found.id, found.repo, "note", {"text": "Keep me"}, "tester")
+        bad = os.path.join(self.inbox, found.id, "bad")
         with CombineStub(), mock.patch.object(sync_sources, "adapters", return_value=[]), \
-                mock.patch.object(cli, "apply", side_effect=project.GitError("git is locked")):
-            for _ in range(4):
+                mock.patch.object(cli, "apply", side_effect=project.GitError("git is locked")), \
+                mock.patch.object(sync_inbox, "_due", return_value=True):
+            for _ in range(6):
                 sync.sync(found, "tester")
                 self.assertEqual(len(inbox.entries(found.id)), 1)
-            self.assertFalse(os.path.isdir(os.path.join(self.inbox, found.id, "bad")))
+            self.assertFalse(os.path.isdir(bad), "transient failures are never quarantined")
+        inbox.put(found.id, found.repo, "note", {"text": ""}, "tester")
+        with CombineStub(), mock.patch.object(sync_sources, "adapters", return_value=[]), \
+                mock.patch.object(sync_inbox, "_due", return_value=True):
             sync.sync(found, "tester")
         self.assertEqual(inbox.entries(found.id), [])
-        bad = os.path.join(self.inbox, found.id, "bad")
         self.assertEqual(len(os.listdir(bad)), 1)
         refused = project.read_json(os.path.join(bad, os.listdir(bad)[0]))
-        self.assertIn("git is locked", refused["why"])
-        inbox.put(found.id, found.repo, "note", {"text": ""}, "tester")
-        with CombineStub(), mock.patch.object(sync_sources, "adapters", return_value=[]):
-            sync.sync(found, "tester")
-        self.assertEqual(inbox.entries(found.id), [])
-        self.assertEqual(len(os.listdir(bad)), 2)
+        self.assertTrue(refused["why"])
 
     def test_sync_all_keeps_setup_request_until_success_or_five_failures(self):
         repo = self.repo()
         found = project.find(repo)
         self.assertFalse(os.path.isfile(os.path.join(self.home, "projects", found.id + ".json")))
         inbox.put(found.id, found.repo, "setup", {"repo": repo, "path": repo}, "tester")
-        with mock.patch.object(setup, "run", side_effect=project.GitError("network down")):
-            for _ in range(4):
+        bad = os.path.join(self.inbox, found.id, "bad")
+        with mock.patch.object(setup, "run", side_effect=project.GitError("network down")), \
+                mock.patch.object(sync_inbox, "_due", return_value=True):
+            for _ in range(6):
                 sync.sync_all()
                 self.assertEqual(len(inbox.entries(found.id)), 1)
+            self.assertFalse(os.path.isdir(bad), "setup failures are retried without limit")
+        with mock.patch.object(setup, "run", side_effect=ValueError("not ours")), \
+                mock.patch.object(sync_inbox, "_due", return_value=True):
             sync.sync_all()
         self.assertEqual(inbox.entries(found.id), [])
-        bad = os.path.join(self.inbox, found.id, "bad")
         self.assertEqual(len(os.listdir(bad)), 1)
-        self.assertIn("network down", project.read_json(os.path.join(bad, os.listdir(bad)[0]))["why"])
+        self.assertIn("not ours", project.read_json(os.path.join(bad, os.listdir(bad)[0]))["why"])
         other = self.repo("other")
         theirs = project.find(other)
         inbox.put(theirs.id, theirs.repo, "setup", {"repo": other, "path": other}, "tester")

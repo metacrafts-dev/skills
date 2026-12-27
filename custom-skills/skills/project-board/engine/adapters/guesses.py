@@ -63,7 +63,7 @@ def _load(project, settings, spec, tree_cache):
     name = spec.get("file")
     if not isinstance(name, str) or not name: return None
     if os.path.isabs(name):
-        data = filecap.tail_bytes(filecap.allowed_path(project, name, name))
+        data = filecap.open_read(project, name, _read_settings(settings)["denyPaths"])
         return mdtext.text_of(data)
     if "tree" not in tree_cache:
         tree_cache["tree"] = mdtext.Tree(project, _read_settings(settings))
@@ -130,8 +130,8 @@ def detect(project, settings):
         name = spec.get("file")
         if not isinstance(name, str) or not name: continue
         if os.path.isabs(name):
-            real = filecap.allowed_path(project, name, name)
-            if os.path.isfile(real): return True
+            if filecap.open_read(project, name, _read_settings(settings)["denyPaths"]) is not None:
+                return True
         else:
             if mdtext.Tree(project, _read_settings(settings))().get(name): return True
     return False

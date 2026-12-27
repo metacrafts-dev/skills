@@ -1,6 +1,6 @@
 """Git facts: branches, worktrees, tags and recent activity."""
 import datetime, hashlib, os, re, subprocess, time
-from .. import project as pj
+from .. import project as pj, safe
 
 NAME, EVERY, FETCH_EVERY = "git", 120, 300
 _PREFIX = "refs/project-board/heads/"
@@ -17,9 +17,17 @@ def _int(text, default=0):
         return default
 
 
+def _count(text):
+    try:
+        return int(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def _clean(text):
-    text = " ".join(str(text or "").split())
-    return re.sub(r"://[^/@\s]+@", "://", text)[:240]
+    text = safe.no_login(" ".join(str(text or "").split()))
+    cleaned, _hits = safe.clean(text)
+    return (cleaned if isinstance(cleaned, str) else text)[:240]
 
 
 def detect(project, settings):
@@ -110,7 +118,7 @@ def _modern(project):
 
 def _left_right(project, main, sha):
     parts = pj.git(project, "rev-list", "--left-right", "--count", main + "..." + sha, check=False).split()
-    return (_int(parts[1]), _int(parts[0])) if len(parts) >= 2 else (0, 0)
+    return (_count(parts[1]), _count(parts[0])) if len(parts) >= 2 else (None, None)
 
 
 def _local_rows(project, main, main_exists, modern):
@@ -123,8 +131,8 @@ def _local_rows(project, main, main_exists, modern):
             if len(parts) < 4:
                 continue
             pair = parts[3].split()
-            ahead = _int(pair[0]) if len(pair) > 0 else 0
-            behind = _int(pair[1]) if len(pair) > 1 else 0
+            ahead = _count(pair[0]) if len(pair) > 0 else None
+            behind = _count(pair[1]) if len(pair) > 1 else None
             rows.append({"name": parts[0], "sha": parts[1], "at": _iso(_int(parts[2])), "ahead": ahead, "behind": behind,
                          "_ts": _int(parts[2])})
         return rows
@@ -156,7 +164,7 @@ def _remote_rows(project):
 
 def _unpushed(project, sha):
     out = pj.git(project, "rev-list", "--count", sha, "--not", "--glob=refs/project-board/heads/*", check=False)
-    return _int(out, 0)
+    return _count(out)
 
 
 def _remote_digest(remote):
@@ -172,8 +180,8 @@ def _branches(project, main, main_exists, modern, rows=None):
     remote = _remote_rows(project)
     digest = _remote_digest(remote)
     cache = pj.read_json(_unpushed_cache(project), None)
-    if not isinstance(cache, dict) or cache.get("remote") != digest:
-        cache = {"remote": digest, "counts": {}}
+    if not isinstance(cache, dict) or cache.get("remote") != digest or cache.get("v") != 2:
+        cache = {"v": 2, "remote": digest, "counts": {}}
     counts = cache.get("counts") if isinstance(cache.get("counts"), dict) else {}
     if rows is None:
         rows = _local_rows(project, main, main_exists, modern)
@@ -182,12 +190,14 @@ def _branches(project, main, main_exists, modern, rows=None):
         seen.add(row["name"])
         row["remote"] = row["name"] in remote
         sha = row["sha"]
-        if sha in counts and isinstance(counts.get(sha), int):
+        if sha in counts and isinstance(counts.get(sha), int) and not isinstance(counts.get(sha), bool):
             row["unpushed"] = counts[sha]
         else:
-            row["unpushed"] = _unpushed(project, sha)
-            counts[sha] = row["unpushed"]
-            dirty = True
+            value = _unpushed(project, sha)
+            row["unpushed"] = value
+            if isinstance(value, int) and not isinstance(value, bool):
+                counts[sha] = value
+                dirty = True
         row.pop("_ts", None)
     for name, info in remote.items():
         if name in seen:
@@ -198,7 +208,7 @@ def _branches(project, main, main_exists, modern, rows=None):
     if dirty:
         try:
             os.makedirs(project.state_dir, mode=0o700, exist_ok=True)
-            pj.write_json(_unpushed_cache(project), {"remote": digest, "counts": counts})
+            pj.write_json(_unpushed_cache(project), {"v": 2, "remote": digest, "counts": counts})
         except OSError:
             pass
     rows.sort(key=lambda row: row["name"])
@@ -217,7 +227,7 @@ def _tags(project):
 
 
 def _rev_count(project, *args):
-    return _int(pj.git(project, "rev-list", "--count", *args, check=False), 0)
+    return _count(pj.git(project, "rev-list", "--count", *args, check=False))
 
 
 from . import git_trees
@@ -236,13 +246,18 @@ def collect(project, settings, before):
     modern = _modern(project)
     local = _local_rows(project, main, main_exists, modern)
     commit_times = {row["sha"]: row.get("_ts") for row in local if row.get("_ts") is not None}
+    branches = _branches(project, main, main_exists, modern, local)
+    commits = _rev_count(project, "--all", "--since=24.hours")
+    merges = _rev_count(project, "--all", "--merges", "--since=24.hours")
+    unknown = any(row.get(key) is None for row in branches for key in ("unpushed", "ahead", "behind"))
+    unknown = unknown or commits is None or merges is None
     facts = {
         "mainRef": raw_main, "mainSha": main_sha or None,
-        "branches": _branches(project, main, main_exists, modern, local),
+        "branches": branches,
         "worktrees": _worktrees(project, commit_times), "tags": _tags(project),
-        "commits24h": _rev_count(project, "--all", "--since=24.hours"),
-        "merges24h": _rev_count(project, "--all", "--merges", "--since=24.hours"),
+        "commits24h": commits, "merges24h": merges,
     }
-    if note:
-        facts["note"] = note
+    notes = [item for item in (note, "some counts are not known" if unknown else None) if item]
+    if notes:
+        facts["note"] = "; ".join(notes)
     return facts

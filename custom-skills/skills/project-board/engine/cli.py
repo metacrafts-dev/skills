@@ -47,11 +47,12 @@ def _perform(project, store, op, args, by):
     """A save from a command: into the record when git may be written, else into the inbox."""
     args = dict(args); args.setdefault("now", project_mod.now())
     if not _writable(store):
-        changes, lines = cli_ops.compute(project, store, op, args, by, store.read)
+        read = store.view(store.head())  # one commit: the change and what it expected come from that same record
+        changes, lines = cli_ops.compute(project, store, op, args, by, read)
         told = cli_ops.told_id(op, changes)  # the queued request carries the id the answer gave the agent
         if told and op in ("ask", "part"): args.setdefault("raw", {})["id"] = told
         elif told: args["id"] = told
-        args["expected"] = cli_ops.expected(store.read, op, args, changes)
+        args["expected"] = cli_ops.expected(read, op, args, changes)
         from . import inbox; inbox.put(project.id, project.repo, op, args, by)
         why = getattr(store, "blocked", None)
         return ["Saved for later: %s" % why] if why else lines
@@ -66,7 +67,6 @@ def apply(project, op, args=None, by=None, entry=None):
         entry, op = op, op.get("op")
         args, by = entry.get("args"), entry.get("by")
     args = dict(args or {}); args.setdefault("now", project_mod.now())
-    args["refiled"] = True  # the request may already be in the record: a refresh that died before it could say so
     entry_id = entry if isinstance(entry, str) else (entry.get("id") if isinstance(entry, dict) else None)
     if op == "ok":
         ids = args.get("ids") or ([args.get("id")] if args.get("id") else [])
@@ -77,8 +77,13 @@ def apply(project, op, args=None, by=None, entry=None):
     store = store_mod.Store(project)
     if entry_id and store.filed(entry_id):  # filed before a refresh died: done, without a second save
         return ["Already filed: %s." % entry_id]
-    return store.change(lambda read: cli_ops.compute(project, store, op, args, by, read), _message(op, args),
-                        ("Request: %s\n" % entry_id) if entry_id else "")
+    def write(read):
+        changes, lines = cli_ops.compute(project, store, op, args, by, read)
+        if not entry_id:
+            return changes, lines
+        filed = cli_ops.filed_request(read, entry_id, changes, args["now"])  # the same commit says it was filed
+        return dict(changes, **{"requests.json": filed}), lines
+    return store.change(write, _message(op, args))
 def _saved(project, store, op, args, by): _emit_lines(_perform(project, store, op, args, by)); return 0
 def _context(require_board=True):
     project = project_mod.find(os.getcwd())
@@ -163,6 +168,8 @@ def _cmd_check(rest):
     _require(not rest, "Usage: board check"); project, store = _context(); _emit_lines(cli_check.run(project, store, now=project_mod.now(), by=project_mod.tool())); return 0
 def _cmd_show(rest):
     _require(len(rest) <= 1, "Usage: board show [<id>]"); project, store = _context()
+    if rest and rest[0] == "inbox":
+        _emit_lines(cli_check.inbox_lines(project)); return 0
     if not rest:
         decisions = [v for v in cli_ops.snapshot(store, "decisions/").values() if isinstance(v, dict)]; parts = [v for v in cli_ops.snapshot(store, "parts/").values() if isinstance(v, dict)]
         print("Questions: %d waiting, %d answered." % (len([d for d in decisions if d.get("state") == "waiting"]), len([d for d in decisions if d.get("state") == "answered"])))
@@ -171,6 +178,11 @@ def _cmd_show(rest):
     if item_id == "board": item = store.read("board.json")
     else: found = cli_check.locate(store.read, item_id, ("decision", "part", "note")); _require(bool(found), cli_check.unknown_message(store, item_id), 1); item = found[2]
     print(json.dumps(item, sort_keys=True, ensure_ascii=False)); return 0
+def _cmd_retry(rest):
+    _require(len(rest) == 1, "Usage: board retry <id>"); project, _store = _context()
+    from . import inbox
+    if not inbox.retry(project.id, rest[0]): raise Stop("No refused request %s in the inbox." % rest[0], 1)
+    print("Back in the inbox: %s. It is filed with the next refresh." % rest[0]); return 0
 def _cmd_setup(rest):
     _require(not rest, "Usage: board setup"); _require(bool(project_mod.find(os.getcwd())), OUTSIDE, 1)
     from . import setup
@@ -225,7 +237,7 @@ def _cmd_where(rest):
 def _dispatch(args):
     if not args or args[0] in ("help", "-h", "--help"): return _help()
     cmd, rest = args[0], args[1:]
-    table = {"ask": _cmd_ask, "part": _cmd_part, "answer": _cmd_answer, "set": _cmd_set, "note": _cmd_note, "bug": _cmd_bug, "fix": _cmd_fix, "done": _cmd_done, "ok": _cmd_ok, "check": _cmd_check, "show": _cmd_show, "setup": _cmd_setup, "sync": _cmd_sync, "share": _cmd_share, "remove": _cmd_remove, "where": _cmd_where}
+    table = {"ask": _cmd_ask, "part": _cmd_part, "answer": _cmd_answer, "set": _cmd_set, "note": _cmd_note, "bug": _cmd_bug, "fix": _cmd_fix, "done": _cmd_done, "ok": _cmd_ok, "check": _cmd_check, "show": _cmd_show, "retry": _cmd_retry, "setup": _cmd_setup, "sync": _cmd_sync, "share": _cmd_share, "remove": _cmd_remove, "where": _cmd_where}
     if cmd not in table: raise Stop("Unknown command: %s. Run: board help" % cmd, 2)
     return table[cmd](rest)
 def main(argv=None):

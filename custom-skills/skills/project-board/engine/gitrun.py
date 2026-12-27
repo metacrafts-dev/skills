@@ -1,8 +1,9 @@
 """Running git without repository hooks, filesystem monitors, maintenance or inherited GIT_* variables."""
-import os, subprocess
+import os, re, subprocess
 
 GIT_SAFE = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "gc.auto=0", "-c", "maintenance.auto=false")
+_FILTER_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def clean_env(extra=None):
@@ -24,3 +25,36 @@ def kwargs(timeout=20, input=None, env=None):
 def run_git(cwd, args, input=None, env=None, timeout=20):
     command = ["git", "-C", cwd] + list(GIT_SAFE) + [str(a) for a in args]
     return subprocess.run(command, **kwargs(timeout, input, clean_env(env)))
+
+
+def filter_config(project):
+    """(-c overrides for repository filters, False when a filter name is unsafe), read once per refresh."""
+    cwd = project.repo if project.repo and os.path.isdir(project.repo) else (project.common or project.repo or ".")
+    try:
+        result = subprocess.run(["git", "-C", cwd] + list(GIT_SAFE) + ["config", "--get-regexp", r"^filter\."],
+                                **kwargs(5, None, clean_env()))
+        text = result.stdout if result.returncode in (0, 1) else ""
+    except (OSError, subprocess.TimeoutExpired):
+        text = ""
+    names, unsafe = [], False
+    for line in (text or "").splitlines():
+        key = line.split(None, 1)[0] if line.strip() else ""
+        if not key.startswith("filter."):
+            continue
+        rest = key[len("filter."):]
+        if "." not in rest:
+            continue
+        name = rest.rsplit(".", 1)[0]
+        if not _FILTER_NAME.fullmatch(name):
+            unsafe = True
+        elif name not in names:
+            names.append(name)
+    if unsafe:
+        value = (False, [])
+    else:
+        args = ["-c", "diff.external=", "-c", "core.sshCommand="]
+        for name in names:
+            args += ["-c", "filter.%s.clean=" % name, "-c", "filter.%s.smudge=" % name,
+                     "-c", "filter.%s.process=" % name, "-c", "filter.%s.required=false" % name]
+        value = (True, args)
+    return value

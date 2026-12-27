@@ -23,9 +23,8 @@ class FakeStore:
             if value is None: self.data["files"].pop(path, None)
             else: self.data["files"][path] = copy.deepcopy(value)
         self.data.setdefault("commits", []).append((str(message) + "\n" + str(trailers)).strip()); return result
-    def filed(self, entry_id):
-        line = "Request: " + str(entry_id)
-        return any(line in str(text).splitlines() for text in self.data.get("commits", []))
+    def view(self, sha): return self.read
+    def filed(self, entry_id): return str(entry_id) in (self.data["files"].get("requests.json") or {})
 class ClosedStdin:
     def isatty(self): return False
     def read(self): raise ValueError("closed")
@@ -139,9 +138,12 @@ class CliTest(BoardTest):
         self.assertEqual(code, 0); self.assertLess(len(out), 300); item = self.record("decisions/pick-store.json")
         self.assertEqual(item["state"], "answered"); self.assertEqual(item["answer"]["option"], "a"); self.assertEqual(item["home"], "ticket #7")
         code, out = self.run_cli(["ask", "-"], stdin=io.StringIO(json.dumps(decision())))
-        self.assertEqual(code, 1); self.assertIn("you already have an answer: Use a branch.,", out)
+        self.assertEqual(code, 1); self.assertIn('answered already; ask again with "again": "<why>"', out)
+        code, out = self.run_cli(["set", "pick-store", "ask=Something else?"]); self.assertEqual(code, 1); self.assertIn("answered already", out)
         code, out = self.run_cli(["ask", "-"], stdin=io.StringIO(json.dumps(decision(again="owner changed their mind")))); self.assertEqual(code, 0)
         item = self.record("decisions/pick-store.json"); self.assertEqual(item["state"], "waiting"); self.assertIsNone(item["answer"]); self.assertEqual(item["why"], "owner changed their mind")
+        old = self.record("decisions/pick-store-old.json"); self.assertEqual(old["id"], "pick-store-old"); self.assertEqual(old["state"], "answered")
+        self.assertEqual(old["answer"]["words"], "Use a branch."); self.assertEqual(old["ask"], decision()["ask"])
         code, out = self.run_cli(["answer", "pick-store", "z", "--words", "x"]); self.assertEqual(code, 1); self.assertIn("No option", out)
         code, out = self.run_cli(["answer", "pick-store", "a"]); self.assertEqual(code, 2); self.assertIn("--words", out)
         code, out = self.run_cli(["answer", "pick-missing", "a", "--words", "x"]); self.assertEqual(code, 1); self.assertIn("Unknown id", out); self.assertIn("pick-store", out)
@@ -264,6 +266,12 @@ class CliTest(BoardTest):
         target = os.path.join(self.root, "newer"); os.makedirs(os.path.join(target, "engine"))
         write_text(os.path.join(target, "engine", "__init__.py"), 'VERSION = "9.9.9"\n')
         write_text(os.path.join(target, "board"), '#!/usr/bin/env python3\nprint("newer engine")\n')
+        import hashlib
+        files = {}
+        for rel in ("engine/__init__.py", "board"):
+            with open(os.path.join(target, rel), "rb") as handle:
+                files[rel] = hashlib.sha256(handle.read()).hexdigest()
+        project_mod.write_json(os.path.join(target, "files.json"), {"version": "9.9.9", "files": files})
         os.makedirs(self.home, exist_ok=True)
         project_mod.write_json(os.path.join(self.home, "engine.json"), {"version": "9.9.9", "path": target, "timer": "user"})
         env = os.environ.copy(); result = subprocess.run([BOARD, "help"], capture_output=True, text=True, env=env, timeout=20)
@@ -292,7 +300,8 @@ class CliTest(BoardTest):
         entry = INBOX[-1]
         self.assertEqual(cli.apply(self.project, entry), out.splitlines())
         commits = STORE_DATA[self.project.id]["commits"]
-        self.assertTrue(any("Request: " + entry["id"] in text for text in commits), commits)
+        self.assertEqual(self.record("requests.json"), {entry["id"]: {"at": entry["args"]["now"], "item": "once-only"}})
+        self.assertFalse(any("Request: " in text for text in commits), commits)
         self.assertEqual(cli.apply(self.project, entry), ["Already filed: %s." % entry["id"]])
         self.assertEqual(len(STORE_DATA[self.project.id]["commits"]), len(commits))
     def test_an_answer_is_refused_when_the_question_changed_meanwhile(self):
@@ -332,21 +341,23 @@ class CliTest(BoardTest):
         STORE_DATA[self.project.id]["files"]["parts/p1.json"] = {"id": "p1", "name": "Part one", "note": "from the live board", "steps": [], "state": "idea"}
         with self.assertRaises(ValueError) as caught:
             cli.apply(self.project, part_entry["op"], part_entry["args"], part_entry["by"])
-        self.assertIn("changed meanwhile: id", str(caught.exception))
+        self.assertIn("the id is taken", str(caught.exception))
         self.assertEqual(self.record("parts/p1.json")["note"], "from the live board")
         board["limits"]["questionHours"] = 24
         cli.apply(self.project, entry["op"], entry["args"], entry["by"])
         self.assertEqual(self.record("board.json")["limits"]["questionHours"], 48)
-    def test_a_queued_note_gets_a_new_free_id(self):
+    def test_a_queued_note_is_rejected_when_its_id_is_taken(self):
         self.make_board()
         with mock.patch.object(FakeStore, "writable", return_value=False):
             code, out = self.run_cli(["note", "Owner wants tests"]); self.assertEqual(code, 0, out)
         self.assertEqual(out, "Saved: note owner-wants-tests.")
         entry = INBOX[-1]; self.assertEqual(entry["args"]["id"], "owner-wants-tests")
         STORE_DATA[self.project.id]["files"]["notes/owner-wants-tests.json"] = {"id": "owner-wants-tests", "kind": "note", "text": "something else", "at": "2026-01-01T00:00:00+00:00", "by": "x", "done": None}
-        self.assertEqual(cli.apply(self.project, entry["op"], entry["args"], entry["by"]), ["Saved: note owner-wants-tests-2."])
+        with self.assertRaises(ValueError) as caught:
+            cli.apply(self.project, entry["op"], entry["args"], entry["by"])
+        self.assertIn("the id is taken", str(caught.exception))
         self.assertEqual(self.record("notes/owner-wants-tests.json")["text"], "something else")
-        self.assertEqual(self.record("notes/owner-wants-tests-2.json")["text"], "Owner wants tests")
+        self.assertIsNone(self.record("notes/owner-wants-tests-2.json"))
     def test_a_queued_entry_carries_the_id_it_told_the_agent(self):
         self.make_board()
         with mock.patch.object(FakeStore, "writable", return_value=False):

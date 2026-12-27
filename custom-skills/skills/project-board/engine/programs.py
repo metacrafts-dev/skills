@@ -8,10 +8,14 @@ _PROGRAMS = ("systemctl", "tailscale", "curl", "gh")
 
 
 def _first_line(text):
-    """The first line that is not empty; a line that looks like a secret is not shown."""
+    """The first line that is not empty; URL logins and secrets are cleaned away."""
     for line in str(text or "").splitlines():
         if line.strip():
-            return "[hidden: looks like a secret]" if safe.looks_secret(line) else line.strip()[:300]
+            line = safe.no_login(line.strip())
+            if safe.looks_secret(line):
+                return "[hidden: looks like a secret]"
+            cleaned, _hits = safe.clean(line)
+            return (cleaned if isinstance(cleaned, str) else line)[:300]
     return ""
 
 

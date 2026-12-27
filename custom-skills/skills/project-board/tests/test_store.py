@@ -10,7 +10,7 @@ from unittest import mock
 
 from tests.base import BoardTest, SKILL_ROOT
 
-from engine import project, store
+from engine import access, project, store
 
 
 def settings(name="demo", **extra):
@@ -83,9 +83,12 @@ class StoreCase(BoardTest):
         found = project.find(repo)
         project.register(found, "tester")
         path = os.path.join(self.home, "projects", found.id + ".json")
-        record = project.read_json(path, {})
-        record["public"] = public
-        project.write_json(path, record)
+        if public:
+            record = project.read_json(path, {})
+            record["public"] = public
+            project.write_json(path, record)
+        else:  # what a refresh does before an exchange: the visibility of this very push address
+            access.refresh_visibility(found, {"private": True})
         return found
 
     def open_store(self, repo, public=False):
@@ -365,8 +368,9 @@ class ReadWriteTest(StoreCase):
         s.create(settings())
         args = {"text": "from the inbox", "now": "2026-01-01T00:00:00+00:00"}
         cli.apply(found, "note", args, "tester", {"id": "e1.json"})
-        self.assertEqual(sorted(s.all()), ["board.json", "notes/from-the-inbox.json"])
-        self.assertIn("Request: e1.json", self._git(repo, "log", "-1", "--format=%B", "refs/heads/board"))
+        self.assertEqual(sorted(s.all()), ["board.json", "notes/from-the-inbox.json", "requests.json"])
+        self.assertEqual(s.read("requests.json"), {"e1.json": {"at": "2026-01-01T00:00:00+00:00", "item": "from-the-inbox"}})
+        self.assertNotIn("Request:", self._git(repo, "log", "-1", "--format=%B", "refs/heads/board"))
         head = s.head()
         self.assertEqual(cli.apply(found, "note", args, "tester", {"id": "e1.json"}), ["Already filed: e1.json."])
         self.assertEqual(s.head(), head)

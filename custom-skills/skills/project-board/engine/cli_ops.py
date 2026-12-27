@@ -12,6 +12,26 @@ PLAN = re.compile(r"^([^:]+):(.+)@([0-9a-fA-F]{4,40})$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
 
 
+ANSWERED_AGAIN = 'answered already; ask again with "again": "<why>"'
+
+
+def _filed_item(changes):
+    for path in changes or {}:
+        if path.endswith(".json"):
+            return path.rsplit("/", 1)[-1][:-5]
+    return ""
+
+
+def filed_request(read, entry_id, changes, at):
+    """requests.json with this request in it: what it filed and when; the newest 500 stay."""
+    data = read("requests.json")
+    data = dict(data) if isinstance(data, dict) else {}
+    data[str(entry_id)] = {"at": at, "item": _filed_item(changes)}
+    rows = [(key, value) for key, value in data.items() if isinstance(value, dict)]
+    rows.sort(key=lambda pair: (str(pair[1].get("at") or ""), pair[0]))
+    return dict(rows[-500:])
+
+
 class UsageError(Exception):
     """The request is not a save the board knows (exit code 2)."""
 
@@ -147,37 +167,26 @@ def _board_fields(read, fields):
     return item
 
 
-def _step_done_at(item, selector, now):
-    """Does the step a request names carry the time of that request? Then the request was filed already."""
-    steps = [s for s in (item.get("steps") or []) if isinstance(s, dict)]
-    text = str(selector).strip()
-    if text.startswith("#") and text[1:].isdigit(): text = text[1:]
-    if text.isdigit():
-        chosen = steps[int(text) - 1] if 0 < int(text) <= len(steps) else None
-    else:
-        low = text.casefold()
-        hits = [s for s in steps if str(s.get("name") or "").strip().casefold() == low]
-        if not hits: hits = [s for s in steps if str(s.get("name") or "").strip().casefold().startswith(low)]
-        chosen = hits[0] if len(hits) == 1 else None
-    return bool(chosen and chosen.get("done") == now)
-
-
 def compute(project, store, op, args, by, read):
     now = args.get("now") or project_mod.now()
-    refiled = bool(args.get("refiled"))  # a request that came back through the inbox, maybe for the second time
     wanted = args.get("expected")
     if op == "ask":
         raw = dict(args.get("raw") or {})
         if not raw.get("id"):
             raw["id"] = free_id(read, "decisions/", raw.get("ask") or "")
         check_expected(read, wanted)
-        existing = read("decisions/%s.json" % raw["id"]) if isinstance(raw.get("id"), str) else None
-        if (isinstance(existing, dict) and existing.get("state") != "waiting"
-                and not (isinstance(raw.get("again"), str) and raw.get("again").strip())):
-            answer = existing.get("answer") if isinstance(existing.get("answer"), dict) else {}
-            raise ValueError("you already have an answer: %s, %s"
-                             % (answer.get("words", ""), str(answer.get("at") or "")[:10]))
+        path = "decisions/%s.json" % raw["id"]
+        existing = read(path) if isinstance(raw.get("id"), str) else None
+        old_path = None
+        if items.answered(existing):  # what it asked must not change any more: the old version stays whole
+            if not (isinstance(raw.get("again"), str) and raw["again"].strip()):
+                raise ValueError(ANSWERED_AGAIN)
+            old_id = items.version_id(raw["id"], "old", lambda name: read("decisions/%s.json" % name) is not None)
+            old_path = "decisions/%s.json" % old_id
         item, miss = items.ask(raw, terms(store, read), now, by)
+        changes = {path: item}
+        if old_path:
+            changes[old_path] = dict(existing, id=old_path[len("decisions/"):-5])
         lines = ["Saved: %s. The owner sees it in a moment." % item["id"]]
         if miss:
             lines.append(_short("Not fully explained yet: %s. Add with: board set %s %s=..."
@@ -185,7 +194,7 @@ def compute(project, store, op, args, by, read):
         if (peers := _peers(store, item, read)):
             lines.append(_short("Also open: " + "; ".join("%s: %s" % (p["id"], _short(str(p.get("ask") or ""), 60))
                                                          for p in peers[:2])))
-        return {"decisions/%s.json" % item["id"]: item}, lines[:3]
+        return changes, lines[:3]
     if op == "part":
         raw = dict(args.get("raw") or {})
         if not raw.get("id"):
@@ -207,9 +216,6 @@ def compute(project, store, op, args, by, read):
         check_expected(read, wanted)
         _kind, path, item = _need(store, read, item_id, ("decision",))
         _same_question(args, item, item_id)
-        old = item.get("answer") if isinstance(item.get("answer"), dict) else {}
-        if refiled and old.get("at") == now and old.get("by") == by and old.get("words") == args.get("words"):
-            return {}, ["Saved: %s answered." % item_id]  # filed before a refresh died; nothing left to do
         return {path: items.answer(item, args.get("option"), args.get("words"), args.get("home"), now, by)}, \
                ["Saved: %s answered." % item_id]
     if op == "set":
@@ -221,6 +227,8 @@ def compute(project, store, op, args, by, read):
         kind, path, item = _need(store, read, item_id, ("decision", "part", "note"))
         if kind == "decision":
             _same_question(args, item, item_id)
+            if items.answered(item) and any(str(field).strip() in items.REVISION_FIELDS for field, _ in fields):
+                raise ValueError(ANSWERED_AGAIN)
         new, known = item, terms(store, read)
         for field, value in fields:
             if kind == "part" and field == "plan":
@@ -233,11 +241,10 @@ def compute(project, store, op, args, by, read):
         return {path: new}, ["Saved: %s %s." % (item_id, names)]
     if op == "note":
         raw = {"text": args.get("text"), "kind": args.get("kind", "note")}
-        check_expected(read, wanted, skip=("id",))  # a note whose id was taken meanwhile gets a new free one
-        for value in (_all(store, read, "notes/").values() if refiled else []):
-            if isinstance(value, dict) and value.get("text") == raw["text"] and value.get("at") == now:
-                return {}, ["Saved: %s %s." % (value.get("kind", "note"), value.get("id"))]  # filed before a refresh died
+        check_expected(read, wanted)
         told = args.get("id") if isinstance(args.get("id"), str) and args["id"] else None
+        if told and read("notes/%s.json" % told) is not None:  # the id it promised is never renamed
+            raise ValueError("the id is taken: %s" % told)
         raw["id"] = free_id(read, "notes/", raw["text"] or "", told)
         item = items.note(raw, now, by)
         return {"notes/%s.json" % item["id"]: item}, ["Saved: %s %s." % (item["kind"], item["id"])]
@@ -271,11 +278,7 @@ def compute(project, store, op, args, by, read):
                 raise ValueError(cli_check.unknown_message(store, item_id, ("decision", "part")))
             _kind, path, item = found
             _same_question(args, item, item_id)
-            if refiled and item.get("doneAt") == now:
-                return {}, ["Saved: %s done." % item_id]  # filed before a refresh died; nothing left to do
             return {path: items.done(item, None, now, by)}, ["Saved: %s done." % item_id]
         _kind, path, item = _need(store, read, item_id, ("part",))
-        if refiled and _step_done_at(item, step, now):
-            return {}, ["Saved: %s step done." % item_id]  # filed before a refresh died; nothing left to do
         return {path: items.done(item, step, now, by)}, ["Saved: %s step done." % item_id]
     raise UsageError("Unknown operation: %s." % op)

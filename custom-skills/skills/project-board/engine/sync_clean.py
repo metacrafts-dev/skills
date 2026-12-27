@@ -5,6 +5,15 @@ from . import project as P, safe
 HIDDEN = "[hidden: looks like a secret]"
 
 
+def sanitize_text(text):
+    """One diagnostic string without URL logins and secrets."""
+    if not isinstance(text, str):
+        return text
+    value = safe.no_login(text)
+    cleaned, _hits = clean(value)
+    return cleaned if isinstance(cleaned, str) else HIDDEN
+
+
 def _fallback(obj):
     hits = []
     if isinstance(obj, str):
@@ -63,12 +72,10 @@ def clean_active(active):
 
 def _address_hash(found):
     try:
-        url = P.remote_url(found)
+        from . import access
+        return access.address_hash(found)
     except Exception:
-        url = None
-    if not url:
         return None
-    return hashlib.sha256(url.encode("utf-8")).hexdigest()
 
 
 def update_visibility(found, active):
@@ -92,16 +99,21 @@ def update_visibility(found, active):
         if current is not None or "publicFor" not in record or record.get("publicFor") is not None:
             record["publicFor"] = current
             changed = True
+        if record.get("visibilityAt") is not None:
+            record["visibilityAt"] = None
+            changed = True
     source = active.get("github") if isinstance(active.get("github"), dict) else None
     fresh = isinstance(source, dict) and source.get("_fresh") is True
     if isinstance(source, dict):
+        known_for = source.get("for")
+        same_address = known_for is None or known_for == current
         if moved and not fresh:
             try:
                 from . import sync_sources
                 sync_sources.forget(found, "github")
             except Exception:
                 pass
-        elif source.get("ok", True) and isinstance(source.get("facts"), dict):
+        elif fresh and source.get("ok", True) and isinstance(source.get("facts"), dict) and same_address:
             private = source["facts"].get("private")
             if isinstance(private, bool):
                 public = not private
@@ -110,6 +122,13 @@ def update_visibility(found, active):
                     changed = True
                 if record.get("publicFor") != current:
                     record["publicFor"] = current
+                    changed = True
+                stamp = P.now()
+                if record.get("visibilityAt") != stamp:
+                    record["visibilityAt"] = stamp
+                    changed = True
+                if record.get("visibilityError") is not None:
+                    record["visibilityError"] = None
                     changed = True
     if changed:
         P.write_json(path, record)

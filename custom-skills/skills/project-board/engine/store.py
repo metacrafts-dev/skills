@@ -193,14 +193,13 @@ class Store:
         return out.strip() or None
 
     def filed(self, entry_id):
-        """Does one of the last 300 commits of the record branch carry the trailer "Request: <id>"?"""
-        commit = self.head()
-        text = str(entry_id or "")
-        if not commit or not text or "\n" in text or "\r" in text:
-            return False
-        out = self._ok(["log", "-n", "300", "--format=%B%x00", commit], binary=True)
-        line = ("Request: " + text).encode("utf-8")
-        return any(line == row.strip() for message in out.split(b"\0") for row in message.split(b"\n"))
+        """Was this request filed? Only requests.json of the record says so; a commit message is no proof."""
+        data = self.read("requests.json")
+        return isinstance(data, dict) and str(entry_id or "") in data
+
+    def view(self, sha):
+        """What a change may read: the record of one commit, whatever the branch does meanwhile."""
+        return _Reader(self._snapshot(sha))
 
     def _hash(self, raw):
         return self._ok(["hash-object", "-w", "--stdin"], input=raw, binary=True).decode().strip()
@@ -216,7 +215,7 @@ class Store:
             why = refs.blocked(self, ref)
             if why:
                 raise Blocked(why)
-        result = self._git(["update-ref", "-m", "project-board", ref, new, old or ZERO])
+        result = self._git(["update-ref", "--no-deref", "-m", "project-board", ref, new, old or ZERO])
         return result.returncode == 0
 
     def change(self, fn, message, trailers=""):
@@ -228,10 +227,10 @@ class Store:
             if old and not self._is_record(old):
                 raise project.GitError("a branch %s that is not ours is in the way" % name)
             base = old or self.head()
-            record = self._snapshot(base)
-            changes, result = fn(_Reader(record))
+            read = self.view(base)  # the change reads this one commit, whatever the branch does meanwhile
+            changes, result = fn(read)
             changes = {record_path(path): value for path, value in (changes or {}).items()}
-            if all(record.get(path) == value for path, value in changes.items()):
+            if all(read(path) == value for path, value in changes.items()):
                 return result
             new_tree = self._write_tree(base, changes)
             commit = self._commit(new_tree, [base] if base else [], message, trailers)

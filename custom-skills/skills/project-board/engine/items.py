@@ -126,10 +126,23 @@ def answer(item, option, words, home, now, by):
                       if isinstance(o, dict) and str(o.get("id")) == str(option)), None)
         if match is None: raise ValueError("No option %s." % option)
         chosen = match
-    new["answer"] = {"option": chosen, "words": words, "at": now, "by": by}
+    new["answer"] = {"option": chosen, "words": words, "at": now, "by": by,
+                      "rev": revision(item), "ask": item.get("ask")}
     new["state"] = "answered"
     if home is not None: new["home"] = home
     return new
+def answered(item):
+    """Was the question answered or carried out? Then what it asks must not change any more."""
+    return isinstance(item, dict) and (item.get("state") in ("answered", "done") or isinstance(item.get("answer"), dict))
+def version_id(ident, kind, taken):
+    """A name for another version of a question, at most 48 characters: <id>-old, <id>-old-2, ... or <id>-2, <id>-3, ...
+    taken(name) says whether a name is used."""
+    number = 1 if kind == "old" else 2
+    while True:
+        suffix = ("-old" if number == 1 else "-old-%d" % number) if kind == "old" else "-%d" % number
+        name = ident[:48 - len(suffix)].rstrip("-") + suffix
+        if not taken(name): return name
+        number += 1
 def _part_steps(value):
     steps = []
     for entry in _list(value):

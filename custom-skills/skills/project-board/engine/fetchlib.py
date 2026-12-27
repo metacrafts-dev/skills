@@ -1,10 +1,9 @@
 """Mermaid is fetched once, checked, cached in the state folder and copied into the site."""
 import hashlib
 import os
-import tempfile
 from urllib import request as urlrequest
 
-from . import project as project_mod
+from . import filecap as F, project as project_mod
 
 URL = "https://cdn.jsdelivr.net/npm/mermaid@13.0.0/dist/mermaid.min.js"
 SHA256 = ""  # pin here when known; an empty pin falls back to the checksum kept beside the cache
@@ -23,19 +22,7 @@ def _read(path):
 
 
 def _write(path, data):
-    folder = os.path.dirname(path)
-    os.makedirs(folder, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=folder)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    F.write_bytes(path, data)
 
 
 def _download(url=URL):

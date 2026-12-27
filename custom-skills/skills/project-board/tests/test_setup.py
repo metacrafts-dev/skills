@@ -20,6 +20,13 @@ def fake_sync(found, by=None, force=False):
     return {"ok": True, "at": project.now()}
 
 class SetupTest(BoardTest):
+    def _installed(self):
+        parent = os.path.join(self.home, "engine")
+        names = sorted(n for n in os.listdir(parent)
+                       if os.path.isdir(os.path.join(parent, n)) and n.startswith(VERSION + "-"))
+        self.assertTrue(names)
+        return os.path.join(parent, names[-1])
+
     def test_setup_makes_branch_defaults_link_timer_engine_and_note(self):
         repo = self.repo()
         write_text(os.path.join(repo, "AGENTS.md"), "# Agents\n")
@@ -44,7 +51,7 @@ class SetupTest(BoardTest):
         self.assertEqual(board["limits"], {"recordBehindMinutes": 60, "questionHours": 24, "silentMinutes": 20})
         self.assertTrue(os.path.isfile(os.path.join(self.home, "projects", found.id + ".json")))
         link = os.path.join(self.bin, "board")
-        installed = os.path.join(self.home, "engine", VERSION)
+        installed = self._installed()
         self.assertTrue(os.path.islink(link))
         self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(installed, "board")))
         self.assertTrue(os.path.isfile(os.path.join(installed, "board")))
@@ -57,7 +64,7 @@ class SetupTest(BoardTest):
             self.assertIn(piece, timer_text)
         info = project.read_json(os.path.join(self.home, "engine.json"), {})
         self.assertEqual(info["version"], VERSION)
-        self.assertEqual(os.path.realpath(info["path"]), os.path.realpath(os.path.join(self.home, "engine", VERSION)))
+        self.assertEqual(os.path.realpath(info["path"]), os.path.realpath(installed))
         self.assertIn(info["timer"], ("system", "user"))
         log = read_text(os.path.join(self.home, "dry.log"))
         self.assertEqual(log.count("systemctl 3"), 1)
@@ -122,12 +129,12 @@ class SetupTest(BoardTest):
         with mock.patch.object(setup, "__file__", os.path.join(older, "engine", "setup.py")):
             line = setup._link(found)
         self.assertEqual(line, "already there: the board link")
-        installed = os.path.realpath(os.path.join(self.home, "engine", VERSION, "board"))
         self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(SKILL_ROOT, "board")))
         os.unlink(link)
         os.symlink(os.path.join(self.root, "gone", "board"), link)
         line = setup._link(found)
         self.assertIn("made the board link", line)
+        installed = os.path.realpath(os.path.join(self._installed(), "board"))
         self.assertEqual(os.path.realpath(link), installed)
 
     def test_timer_units_text_linger_remove_and_no_systemd(self):
@@ -142,7 +149,8 @@ class SetupTest(BoardTest):
         self.assertIn("AccuracySec=15s", clock)
         before = read_text(os.path.join(self.home, "dry.log"))
         self.assertEqual(timer.install(), "already there: the timer")
-        self.assertEqual(read_text(os.path.join(self.home, "dry.log")), before)
+        after = read_text(os.path.join(self.home, "dry.log"))
+        self.assertEqual(after.count("systemctl 3"), before.count("systemctl 3"))
         with mock.patch.object(timer.os, "geteuid", return_value=1000):
             line = timer.install()
         self.assertTrue(line.startswith("already there: the timer"), line)
