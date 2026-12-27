@@ -13,6 +13,11 @@ goes to that harness and to nothing else:
 - **This harness owns the lane's model** → the lane is filled by *this harness's own sub-agents*
   running that model. Never dispatch the owner's delegate relay from the owner's own seat.
 - **Another harness owns it** → delegate to that harness (`/…-delegate`) and run the model there.
+- **The planner never collects or analyses on its own — its sub-agents and the fleet do.** In a Claude
+  Code seat, **Sonnet is Opus's major sub-agent: the high-level work collector and analyzer** —
+  scouts, collectors, data agents, repository and work analysis, research and drafting. An Opus
+  sub-agent is only for work that genuinely needs Opus-level judgment, and the other models are
+  helping hands for the planner too whenever they fit the analysis.
 
 One exception, because the model has no harness of its own: **DeepSeek V4.1 Flash is served by two
 harnesses** — MiniMax Code (`minimax/DeepSeek-Flash`) and Command Code
@@ -24,10 +29,11 @@ it; from any other seat use `/mcode-delegate` or `/commandcode-delegate`.
 | MiniMax M4 | MiniMax Code (`mcode`) | `/mcode-delegate` | `minimax/MiniMax-M4` (mcode default); `minimax/minimax-m4` on Command Code |
 | DeepSeek V4.1 Flash | served by MiniMax Code **and** Command Code | `/mcode-delegate`, `/commandcode-delegate` | `minimax/DeepSeek-Flash` (mcode, name DeepSeek-Flash-1214); `deepseek/deepseek-v4.1-flash` (Command Code default) |
 | MiniMax M3.1 Flash | MiniMax Code (`mcode`) | `/mcode-delegate` | `minimax/MiniMax-M3.1-Flash` |
-| GLM (Z.AI) | ZCode (`zcode`) | `/zcode-delegate` | default `account:zai-individual-coding-plan/GLM-5.3-Flash` (reasoning `low`); high reasoning `…/GLM-5.3` (`max`); **never GLM-5.4** — installed, signed in, verified |
+| GLM (Z.AI) | ZCode (`zcode`) | `/zcode-delegate` | default `account:zai-individual-coding-plan/GLM-5.3-Flash`; main model `…/GLM-5.3`; both at reasoning `high`, tuned per task — installed, signed in, verified |
 | Gemini — Helium, Neon, Carbon, Argon | Antigravity (`agy`) | `/agy-delegate` | agy labels unverified (`agy models` returns 403 here); on Command Code: `google/gemini-helium`, `google/gemini-4-neon`, `google/gemini-4-carbon`, `google/gemini-4-argon` |
 | GPT Astra 6.3 | Codex (`codex`) | `/codex-delegate` | `gpt-6.3-astra` |
 | Opus (latest) | Claude Code (`claude`) | `/claude-delegate` | `--model opus` (alias = latest; currently Opus 5.6, `claude-opus-5-6`) |
+| Sonnet (latest) | Claude Code (`claude`) | `/claude-delegate` | `--model sonnet` (alias = latest) — the Claude seat's own workhorse for gathering and analysis |
 | free tier + spare quota | Command Code (`cmd`; `cmdc` on Windows — both on PATH here) | `/commandcode-delegate` | `stealth/crux-alpha:free` (pinned free implementer), `minimax/minimax-m4`, `deepseek/deepseek-v4.1-flash` |
 | botlink channel | botlink MCP (`https://botlink.bitrails.dev/mcp`) — no relay | — | a registered remote model pulls the task and posts a diff |
 
@@ -40,6 +46,8 @@ harnesses) and Command Code's spare quota.
 - **DeepSeek V4.1 Flash — `high`.** Both mcode-served Flash models refuse a native sub-agent run
   without an explicit effort, so pass it on the sub-agent and on the relay (`--effort high`).
 - **MiniMax M3.1 Flash — `high`**, same reason.
+- **GLM — `high`, then tuned to the task.** `GLM-5.3-Flash` (the default model) and `GLM-5.3` both run
+  at `high`; raise or lower it per parcel by complexity, and never leave it unset.
 - **MiniMax M4 — lowered on purpose.** mcode's default for M4 is `max`; everyday M4 work sets
   `medium` or `high` explicitly, hard work `high`, and no run leaves the default max.
 
@@ -52,7 +60,8 @@ model**; MiniMax M4 is the high bar, not the default.
 
 | Lane | Model · owner harness · skill | Cap | Best at | Never give it |
 |---|---|---|---|---|
-| planner | Opus (latest) · Claude Code · `/claude-delegate` | few | decomposition into independent parcels, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points; it may leave each parcel's mechanical detail to MiniMax M4 | bulk typing; raw code or data — briefs in, reports out |
+| planner | Opus (latest) · Claude Code · `/claude-delegate` | few | decomposition into independent parcels, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points; it may leave each parcel's mechanical detail to MiniMax M4, and it never collects or analyses on its own | bulk typing; raw code or data — briefs in, reports out; doing its own collecting or analysis |
+| planner's helpers | Sonnet (latest) · Claude Code — Opus's major sub-agent, native inside a Claude Code seat, else `/claude-delegate` with `--model sonnet`; the other models help with the analysis they fit | learn | high-level collecting and analysis for the planner and the main reviewer — repositories, work, research — digested into briefs and reports, so Opus never touches raw input | Opus-level judgment; the final call |
 | implementation orchestrator | MiniMax M4 · MiniMax Code · `/mcode-delegate` · effort `medium`/`high` | few | multi-parcel or hard rounds: dispatch the implementers, check what came back, own correctness before the planner sees it, and write each parcel's mechanical roadmap so implementers decide nothing | everyday implementation — that is what the implementers are for |
 | implementer (default) | DeepSeek V4.1 Flash · native sub-agent where served, else `/mcode-delegate` or `/commandcode-delegate` · effort `high` | learn | mechanical code from a finished roadmap — repetitive edits, bug fixes, tests, multi-file loops; it decides nothing | long-horizon agentic work, tricky debugging loops where it gets stuck, or any parcel still holding an open decision |
 | implementer 2 | MiniMax M3.1 Flash · MiniMax Code · `/mcode-delegate` · effort `high` | learn | the same mechanical, fully-planned work when DeepSeek and GLM are saturated | subtle decomposition or open decisions |
@@ -93,9 +102,9 @@ What M4 hands an implementer is mechanical and already planned. The planner may 
 - Drain signature: a run ends `failed` with no error message = out of quota, not broken code. Check before re-dispatching.
 - **mcode / MiniMax M4** — reserved for orchestration and hard work, never the default implementer. On a drain, `rotate` sends the work to an implementer or to Command Code's spare `minimax/minimax-m4`.
 - **mcode / DeepSeek-Flash and MiniMax-M3.1-Flash** — both refuse a native sub-agent run without an explicit effort; `high` is pinned. `mcode exec --model minimax/DeepSeek-Flash` and a native sub-agent on the same model were both verified on this box. Whether mcode's DeepSeek-Flash-1214 is the same weights as Command Code's `deepseek-v4.1-flash` is unverified.
-- **zcode / GLM** — installed and verified on this box: the official Node CLI (built from `zai-org/ZCode` source, v4.2.0, agent CLI 0.18.4 on Node 24.14.0) is on PATH at `/usr/local/bin/zcode`, signed in to the Z.AI individual coding plan. **Model policy: the default is `account:zai-individual-coding-plan/GLM-5.3-Flash` at reasoning `low`; high-reasoning parcels use `…/GLM-5.3` at `max`; GLM-5.4 is never used.** The selection lives in `defaultModelSelection` in `~/.zcode/v2/provider_config.json` (TUI: `/model <provider/model>`, then `/effort <level>`). **An unsupported model/level pair silently falls back to the account default, which is GLM-5.4** — observed with `GLM-5.3-Flash` at `medium` and with no level at all — so after any selection change confirm the resolved model in the startup log (`bootstrap.app.startup.runtime_config.completed` → `context.model`) before dispatching, and check the run's rollout under `~/.zcode/cli/rollout/` when in doubt. A headless prompt and a `/zcode-delegate` relay run both completed here; the relay resolves the CLI from PATH, so no `--zcode-path` is needed. GLM still never runs from another harness.
+- **zcode / GLM** — installed and verified on this box: the official Node CLI (built from `zai-org/ZCode` source, v4.2.0, agent CLI 0.18.4 on Node 24.14.0) is on PATH at `/usr/local/bin/zcode`, signed in to the Z.AI individual coding plan. **Model policy: the default is `account:zai-individual-coding-plan/GLM-5.3-Flash`; `…/GLM-5.3` is the main model for heavier reasoning; both run at reasoning `high`, and the effort is raised or lowered per parcel by task complexity.** The selection lives in `defaultModelSelection` in `~/.zcode/v2/provider_config.json` (TUI: `/model <provider/model>`, then `/effort <level>`), and a per-parcel effort change is made there before dispatch. An unsupported model/level pair silently resolves to the account default, so after any selection change confirm the resolved model in the startup log (`bootstrap.app.startup.runtime_config.completed` → `context.model`) before dispatching, and check the run's rollout under `~/.zcode/cli/rollout/` when in doubt. A headless prompt and a `/zcode-delegate` relay run both completed here; the relay resolves the CLI from PATH, so no `--zcode-path` is needed. GLM still never runs from another harness.
 - **agy / Gemini** — one 5h window per account, accounts `1` and `2`; switch on drain with `accounts use agy 1|2`. Carried over from the previous registry — re-verify on the installed agy 1.6.4. The old fallback to Claude/GPT models on agy's separate quota is retired: no model runs outside its own harness.
 - **codex / Astra 6.3** — quota behaviour unmeasured here; treat a silent `failed` as a drain and rotate to a second-opinion reviewer.
-- **claude / Opus** — the limit is price and context, not quota. Every contact is a brief-in/report-out decision point; see the skill's Verdict.
+- **claude / Opus** — the limit is price and context, not quota. Every contact is a brief-in/report-out decision point; see the skill's Verdict. **Sonnet is the same harness's workhorse:** whenever Opus needs work done — collecting, reading, analysing, drafting — it dispatches Sonnet sub-agents, and reserves an Opus sub-agent for genuine Opus-level judgment.
 - **Command Code** — free implementer `stealth/crux-alpha:free`, DeepSeek 4.1 (the CLI's default model), and spare MiniMax M4 quota. The one deliberate cross-harness route for quota, alongside DeepSeek's two-harness route.
 - **botlink** — task-based; the remote model pulls the task and posts a diff. No relay, no local quota.
