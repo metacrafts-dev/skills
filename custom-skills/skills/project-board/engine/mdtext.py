@@ -40,7 +40,7 @@ def _git_raw(project, args, input=None, timeout=40):
     if not cwd or not os.path.isdir(cwd): raise RuntimeError("repository folder not found")
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_OPTIONAL_LOCKS"] = env["GIT_TERMINAL_PROMPT"] = "0"
-    cmd = ["git", "-C", cwd, "-c", "gc.auto=0", "-c", "maintenance.auto=false"] + [str(a) for a in args]
+    cmd = ["git", "-C", cwd] + list(_project.GIT_SAFE) + [str(a) for a in args]
     try: return subprocess.run(cmd, input=input, stdin=None if input is not None else subprocess.DEVNULL, capture_output=True, timeout=timeout, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc: raise RuntimeError("git failed: %s" % exc)
 def ls_tree(project, sha):
@@ -50,12 +50,12 @@ def ls_tree(project, sha):
         head, path = item.split("\t", 1); bits = head.split()
         if len(bits) >= 4: entries.append({"path": path, "mode": bits[0], "type": bits[1], "blob": bits[2], "size": int(bits[3]) if bits[3].isdigit() else None})
     return entries
-def read_blobs(project, shas):
+def read_blobs(project, shas, timeout=40):
     need = []
     for sha in shas:
         if sha and sha not in need: need.append(sha)
     if not need: return {}
-    res = _git_raw(project, ["cat-file", "--batch"], input="".join(s + "\n" for s in need).encode("ascii"))
+    res = _git_raw(project, ["cat-file", "--batch"], input="".join(s + "\n" for s in need).encode("ascii"), timeout=timeout)
     if res.returncode != 0: raise RuntimeError("git cat-file failed: %s" % res.stderr.decode("utf-8", "replace").strip())
     data, pos, out = res.stdout, 0, {}
     for sha in need:

@@ -116,7 +116,10 @@ def apply(found, by, deadline=None):
                     from . import setup
                     setup.run(path)
             else:
-                cli.apply(found, op, args, entry.get("by") or by)
+                call = dict(entry)
+                if not call.get("by"):
+                    call["by"] = by
+                cli.apply(found, call)
         except Exception as exc:
             _failure(found.id, tries, entry, exc, problems)
             continue

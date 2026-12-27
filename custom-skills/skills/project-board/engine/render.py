@@ -1,5 +1,5 @@
 """Write the data files, document bodies, day copies and static pages of one project."""
-import copy, datetime, json, os, re, shutil
+import copy, datetime, json, os, re, shutil, time
 from . import VERSION, project as P, safe, vtuple
 from .render_docs import doc_text, runbook as _docs, sweep as _sweep, write as _write_docs, write_text as _write_text
 HIDDEN = safe.HIDDEN
@@ -145,8 +145,20 @@ def _add_risk(page, what, why, label=None):
     if entry not in risks:
         risks.append(entry)
 
-def write(found, page, record, facts):
-    """Write everything under site/<slug>/ for one refresh."""
+def _left(deadline):
+    if deadline is None:
+        return None
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("out of time before render")
+    return left
+
+
+def write(found, page, record, facts, timeout=None):
+    """Write everything under site/<slug>/ for one refresh; timeout is how many seconds this may take."""
+    if timeout is not None and timeout <= 0:
+        raise TimeoutError("out of time before render")
+    deadline = time.monotonic() + timeout if timeout is not None else None
     raw = copy.deepcopy(page if isinstance(page, dict) else {})
     raw["docs"], markdown = _docs(raw, facts)
     raw = _no_login(raw)
@@ -155,6 +167,7 @@ def write(found, page, record, facts):
         _add_risk(page, "A text was hidden", "looks like a secret")
     site = found.site_dir
     os.makedirs(site, exist_ok=True)
+    _left(deadline)
     _sync_pages(found)
     today = datetime.datetime.now().astimezone().date().isoformat()
     days = _prune_days(site, today)
@@ -172,7 +185,7 @@ def write(found, page, record, facts):
     data["smaller"] = page.get("smaller") if isinstance(page.get("smaller"), dict) else {"count": 0, "since": None, "text": None}
     settings = record.get("board.json") if isinstance(record, dict) and isinstance(record.get("board.json"), dict) else {}
     deny = settings.get("denyPaths") if isinstance(settings, dict) else None
-    doc_risks = list(_write_docs(found, page, facts, markdown, site, deny=deny))
+    doc_risks = list(_write_docs(found, page, facts, markdown, site, deny=deny, timeout=_left(deadline)))
     hidden_docs = {label for what, why, label in doc_risks if what == "A document is hidden" and label}
     if hidden_docs and isinstance(page.get("docs"), list):
         page["docs"] = [doc for doc in page["docs"] if not (isinstance(doc, dict) and doc.get("id") in hidden_docs)]
@@ -180,6 +193,7 @@ def write(found, page, record, facts):
         _add_risk(page, what, why, label)
     data["docs"] = page["docs"] if isinstance(page.get("docs"), list) else []
     data["risks"] = page.get("risks") if isinstance(page.get("risks"), list) else []
+    _left(deadline)
     for name, text in _files(data).items():
         _write_text(os.path.join(site, "data", name), text)
     day_data, day_meta = dict(data), dict(meta)

@@ -57,16 +57,25 @@ class Store:
         self._fetched = None
         self._records = {}
         self.blocked = None
+        self._deadline = None
 
     def _cwd(self):
         mine = self.project
         return mine.repo if mine.repo and os.path.isdir(mine.repo) else mine.common
 
+    def out_of_time(self):
+        return self._deadline is not None and time.monotonic() >= self._deadline
+
     def _git(self, args, input=None, env=None, timeout=20, binary=False):
         """project.git answers text only; the record needs bytes, exit codes and stderr as well."""
-        command = ["git", "-C", self._cwd(), "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
-        command += [str(arg) for arg in args]
-        kwargs = {"capture_output": True, "timeout": timeout, "env": _env(env)}
+        limit = timeout
+        if self._deadline is not None:
+            left = self._deadline - time.monotonic()
+            if left <= 0:
+                raise project.GitError("git %s: out of time" % (args[0] if args else "?"))
+            limit = max(0.05, min(float(timeout), left))
+        command = ["git", "-C", self._cwd()] + list(project.GIT_SAFE) + [str(arg) for arg in args]
+        kwargs = {"capture_output": True, "timeout": limit, "env": _env(env)}
         if not binary:
             kwargs.update(text=True, encoding="utf-8", errors="replace")
         if input is None:
@@ -234,11 +243,17 @@ class Store:
         self.change(lambda read: ({"board.json": data}, None), "board: first record")
         return name
 
-    def exchange(self):
+    def exchange(self, timeout=None):
+        """Fetch, merge and push the record; timeout is how many seconds this may take."""
         from . import store_merge  # reads names of this module, so it cannot be imported above
+        if timeout is not None and timeout <= 0:
+            return "local only: out of time"
+        old = self._deadline
+        self._deadline = time.monotonic() + timeout if timeout is not None else None
         try:
             return store_merge.exchange(self)
         finally:
+            self._deadline = old
             self._name = self._remote = self._fetched = None  # look for the branch again
 
     def writable(self):

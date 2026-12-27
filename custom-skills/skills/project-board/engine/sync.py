@@ -1,5 +1,5 @@
 """One refresh of a project: lock, inbox, exchange, adapters, build, changes, render, ring."""
-import fcntl, inspect, json, os, subprocess, sys, time
+import fcntl, json, os, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
 from . import VERSION, project as P, sync_clean, sync_inbox, sync_sources
 
@@ -129,11 +129,7 @@ def _exchange(store, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return "local only: out of time"
-    try: params = inspect.signature(store.exchange).parameters
-    except (TypeError, ValueError): params = {}
-    if "timeout" in params:
-        return store.exchange(timeout=max(0.1, remaining))
-    return store.exchange()
+    return store.exchange(timeout=max(0.05, remaining))
 
 
 def _render(found, page, record, facts, deadline):
@@ -141,11 +137,7 @@ def _render(found, page, record, facts, deadline):
     if remaining <= 0:
         raise TimeoutError("out of time before render")
     from . import render
-    try: params = inspect.signature(render.write).parameters
-    except (TypeError, ValueError): params = {}
-    if "timeout" in params:
-        return render.write(found, page, record, facts, timeout=max(0.1, remaining))
-    return render.write(found, page, record, facts)
+    return render.write(found, page, record, facts, timeout=max(0.05, remaining))
 
 
 def _repo_valid(found):

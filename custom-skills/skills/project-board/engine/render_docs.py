@@ -4,6 +4,7 @@ import json
 import os
 import re
 import tempfile
+import time
 
 from . import project as P, safe
 
@@ -125,12 +126,13 @@ def _keep_day_lists(site, keep):
             write_text(path, "window.BOARD = window.BOARD || {};\nwindow.BOARD.docs = %s;\n" % _js_value(filtered))
 
 
-def write(found, page, facts, markdown, site, deny=None):
+def write(found, page, facts, markdown, site, deny=None, timeout=None):
     """Make data/docs/<id>.js for every document of this refresh; a document that is gone loses its file.
 
     Bodies are read from git by blob, so the same blob is never read twice. Returns the risks found
     on the way as (what, why, label).
     """
+    deadline = time.monotonic() + timeout if timeout is not None else None
     by_id, by_path = sources(facts)
     entries = [d for d in page.get("docs", []) if isinstance(d, dict) and isinstance(d.get("id"), str) and ID.match(d["id"])
                and not safe.denied(str(d.get("path") or ""), deny)]
@@ -164,11 +166,19 @@ def write(found, page, facts, markdown, site, deny=None):
         pending.append((doc_id, blob, None))
     blobs = {}
     if needed:
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            raise TimeoutError("out of time before render")
+        cap = max(0.05, left) if left is not None else 40
         try:
             from . import mdtext
-            blobs = mdtext.read_blobs(found, needed)
+            blobs = mdtext.read_blobs(found, needed, timeout=cap)
         except Exception:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("out of time before render")
             blobs = {}
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("out of time before render")
     needs_mermaid = False
     for doc_id, marker, direct in pending:
         body = direct

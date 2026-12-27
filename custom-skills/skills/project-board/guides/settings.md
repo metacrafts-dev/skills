@@ -13,6 +13,8 @@ They live in `board.json` on the `board` branch. Change one with `board set boar
 | `limits` | `recordBehindMinutes`, `questionHours`, `silentMinutes` |
 | `push` | false keeps the board on this computer. Public projects are never pushed |
 
+`board allow <folder pattern>` allows files outside the repository for this project on this computer; `board allow --push` allows pushing when visibility is unknown. Both are kept in `~/.config/project-board/allow.json`, not in `board.json`.
+
 Sources are under `adapters`, each with `on` (true or false; without it the source is used when it is found):
 
 | Source | Settings |

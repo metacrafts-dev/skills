@@ -178,20 +178,28 @@ def exchange(store):
     try:
         return _exchange(store)
     except project.GitError as exc:
+        if store.out_of_time():
+            return "local only: out of time"
         return "failed: %s" % _why(str(exc))
 
 
 def _exchange(store):
+    if store.out_of_time():
+        return "local only: out of time"
     remote = first_remote(store)
     url = remote_url(store, remote) if remote else None
     if not url:
         return "local only: there is no remote"
     why = None
     for _ in range(10):
+        if store.out_of_time():
+            return "local only: out of time"
         store._name = store._remote = None
         _local, remote_name = store._locate()
         names = [remote_name] if remote_name else list(NAMES)
         fetched, other, problem = fetch_record(store, remote, names)
+        if store.out_of_time():
+            return "local only: out of time"
         if problem:
             return "local only: " + problem
         name = store._write_name()  # whose branch it is, looked up again on every round
@@ -225,6 +233,8 @@ def _exchange(store):
         if store._rev_parse(ref) != sha:
             continue  # the branch moved meanwhile: go round again
         text = push(store, url, sha, target)
+        if store.out_of_time():
+            return "local only: out of time"
         if text is None:
             return "pushed"
         why = _why(text)
