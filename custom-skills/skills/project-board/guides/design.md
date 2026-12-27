@@ -81,7 +81,7 @@ ids match `^[a-z0-9][a-z0-9-]{1,47}$`. JSON sorted, 2 spaces, UTF-8, final newli
 
 **engine/setup.py**: `run(cwd)->list[str]`. Work under `setup.lock` (branch, defaults, registration, copy, link, timer, note); first refresh starts after lock release. `engine.json` gets `path` and `source`. Lines start "made"/"already there"/"needs you"; settings outside the repository not covered by `allow.json` give "needs you: allow access to <path> with: board allow <folder pattern>". A record is made only if the remote was read and has none; else "needs you: …" (out of reach: "the remote cannot be reached; a second record would appear"). Never edits working files: prints `forms/note.md`, names the lacking file (`CLAUDE.md` else `AGENTS.md`).
 
-**engine/share.py**: `share(port=8088,off=False)->list[str]`: only on `board share`, `tailscale serve --bg --http=<port> <site folder>`; says the address; refuses a used port; the same port again only says it; `--off` ends only what it started. `share.json` is `{url,port}`.
+**engine/share.py**: `share(off=False)`: `<config>/share.json` `{url,tokenFile,port}`; refuses without https+host, token 600, cloudflared, curl 302 to `*.cloudflareaccess.com`; writes web+tunnel units, daemon-reload, `enable --now`, restarts changed, `tunnel.json`; again says it; `--off` undoes. `tailscale(port=8088,off=False)`: tailnet serve (`share.json`); setup: guides/share.md.
 
 **engine/fetching.py**: `run(project,settings,seconds)->{ok,note,at}` fetches at most 60 s (20 s while there is no page), `--no-recurse-submodules`, default unpack limits; a timeout kills its group (SIGTERM, 3 s, SIGKILL); leftovers are git's to clean. Failures wait 5 min, 30 min, 2 h, then 6 h.
 

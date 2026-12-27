@@ -3,9 +3,9 @@
 import re
 
 try:
-    from engine import combine_base as B, safe
+    from engine import combine_architecture as A, combine_base as B, safe
 except ImportError:  # the engine started from inside its own folder
-    import combine_base as B, safe
+    import combine_architecture as A, combine_base as B, safe
 
 # the helpers every rule uses; other modules reach them through this one, as P.when, P.number and so on
 when, newest, newest_first, age, fresh, latest = B.when, B.newest, B.newest_first, B.age, B.fresh, B.latest
@@ -83,13 +83,13 @@ def finished(part, ctx):
         return True
     return bool(steps) and all(step.get("done") for step in steps)
 
-def steps_of(part):
+def steps_of(part, ctx):
     """The steps of a part as the page shows them: the first open one is the one going on now."""
     out, going = [], True
     for step in listing(part.get("steps")):
         state = "done" if step.get("done") else "now" if going else "next"
         going = going and state == "done"
-        out.append({"name": step.get("name"), "state": state})
+        out.append({"name": step.get("name"), "state": state, "counted": A.step_counts(step, ctx)})
     return out
 
 def state_of(part, ctx):
@@ -288,7 +288,7 @@ def part_row(part, ctx):
         "id": part.get("id"), "name": part.get("name") or part.get("id"), "lane": part.get("lane"),
         "after": [str(a) for a in seq(part.get("after")) if str(a) in ctx["part_ids"]],
         "goal": part.get("goal"), "state": state, "stateNote": note,
-        "steps": steps_of(part), "bug": bug_of(part, ctx), "conflict": conflict_of(part, state, ctx),
+        "steps": steps_of(part, ctx), "bug": bug_of(part, ctx), "conflict": conflict_of(part, state, ctx),
         "evidence": evidence, "moved": moved,
         "tests": None if not run else "passed" if run.get("ok") is True else "failed" if run.get("ok") is False else "unknown",
         "links": links_of(part, ctx), "evidenceAt": at,

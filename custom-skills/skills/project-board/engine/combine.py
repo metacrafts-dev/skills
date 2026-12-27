@@ -1,9 +1,9 @@
 """The record and the facts of a project as the data of its pages (guides/page-data.md). Pure."""
 
 try:
-    from engine import combine_changes as C, combine_parts as P, combine_rows as R, safe
+    from engine import combine_architecture as G, combine_changes as C, combine_parts as P, combine_rows as R, safe
 except ImportError:  # the engine started from inside its own folder
-    import combine_changes as C, combine_parts as P, combine_rows as R, safe
+    import combine_architecture as G, combine_changes as C, combine_parts as P, combine_rows as R, safe
 
 def context(parts, facts, settings, now):
     """Everything the rules need to know, read once."""
@@ -62,6 +62,8 @@ def build(record, facts, sources, before, now):
         seen[row["id"]] = {"state": row["state"], "at": at, "steps": [s["name"] for s in row["steps"] if s["state"] == "done"],
                            "bug": (row["bug"] or {}).get("what"), "bugFrom": ("record" if noted else "issue") if row["bug"] else None}
     waiting, extra = R.waiting_rows(decisions, R.group(record, "terms"), ctx, checks)
+    architecture, arch_risks = G.architecture_rows(settings, rows, ctx)
+    extra += arch_risks
     names = {p.get("id"): p.get("name") or p.get("id") for p in parts}
     extra += [C.source_risk(name, note) for name, note in failing]
     extra += [{"what": "A part needs a part that is not in the record", "why": "%s names %s" % (names.get(pid) or pid, other), "label": None, "url": None} for pid, other in dropped]
@@ -77,6 +79,7 @@ def build(record, facts, sources, before, now):
                  "deniedDocs": denied_docs},
         "waiting": waiting, "guesses": R.guess_rows(record, facts, ctx), "carrying": R.carrying_rows(decisions),
         "decided": R.decided_rows(decisions, facts, ctx), "lanes": lanes, "parts": rows, "now": R.now_rows(ctx),
+        "architecture": architecture,
         "changes": [], "smaller": C.smaller(ctx), "risks": [], "lists": R.list_rows(facts), "tests": R.test_rows(parts, ctx),
         "notes": R.note_rows(record), "docs": R.doc_rows(facts, ctx),
     }

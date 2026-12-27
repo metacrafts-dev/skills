@@ -30,13 +30,14 @@ KEYS = {
     "decided": ("id", "ask", "words", "at", "home"), "lanes": ("id", "name", "serial"),
     "parts": ("id", "name", "lane", "after", "goal", "state", "stateNote", "steps", "bug", "conflict", "evidence",
               "tests", "moved", "links"),
+    "architecture": ("id", "name", "components"),
     "now": ("part", "what", "who", "branch", "moved", "state"), "risks": ("what", "why", "label", "url"),
     "lists": ("name", "total", "done", "next", "url"), "tests": ("name", "at", "ok", "commit", "part"),
     "notes": ("kind", "text", "at", "done"),
     "docs": ("id", "title", "purpose", "line", "path", "ref", "updated", "risky", "url"),
     "changes": ("at", "kind", "part", "text", "label", "url"),
 }
-PAGES = ("index.html", "decisions.html", "documents.html", "roadmap.html")
+PAGES = ("index.html", "decisions.html", "documents.html", "roadmap.html", "architecture.html")
 
 
 def stamp(days=0, hours=0):

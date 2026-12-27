@@ -7,8 +7,8 @@ from tests import base
 
 NOW_AT = datetime(2026, 3, 10, 12, 0, tzinfo=timezone.utc)
 NOW = NOW_AT.isoformat()
-KEYS = ("meta", "waiting", "guesses", "carrying", "decided", "lanes", "parts", "now", "changes", "smaller", "risks",
-        "lists", "tests", "notes", "docs")
+KEYS = ("meta", "waiting", "guesses", "carrying", "decided", "lanes", "parts", "architecture", "now", "changes", "smaller",
+        "risks", "lists", "tests", "notes", "docs")
 
 
 def ago(hours):
@@ -295,7 +295,7 @@ class OddInput(base.BoardTest):
     def test_empty_input_gives_every_key_and_empty_lists(self):
         page = combine.build({}, {}, {}, None, NOW)[0]
         self.assertEqual(sorted(page), sorted(KEYS))
-        self.assertEqual([page[k] for k in KEYS if k not in ("meta", "smaller")], [[]] * 13)
+        self.assertEqual([page[k] for k in KEYS if k not in ("meta", "smaller")], [[]] * 14)
         self.assertTrue(all(not s["ok"] and s["at"] is None for s in page["meta"]["sources"]))
         self.assertEqual(combine.build(None, None, None, None, NOW)[0]["parts"], [])
 

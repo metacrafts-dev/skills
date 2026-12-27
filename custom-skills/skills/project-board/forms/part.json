@@ -6,7 +6,7 @@
   "after": "part ids that must finish first",
   "goal": "what is finished when this part is done",
   "state": "idea, researched, planned or approved",
-  "steps": "2 to 7 steps, each a name and optional ticket",
+  "steps": "2 to 7 steps, each a name and optional ticket; \"plan\": true for a step that only plans or researches (it does not count as progress). A step is done when it is merged",
   "tickets": "ticket numbers of this part",
   "branches": "branch names of this part",
   "plan": "branch:path/to/plan.md",

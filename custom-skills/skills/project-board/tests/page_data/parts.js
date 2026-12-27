@@ -11,11 +11,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": false
       }
     ],
     "bug": {
@@ -48,11 +50,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -80,11 +84,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -112,11 +118,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": false
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": false
       }
     ],
     "bug": null,
@@ -144,11 +152,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -176,15 +186,18 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Connect the reminder job",
-        "state": "now"
+        "state": "now",
+        "counted": false
       }
     ],
     "bug": null,
@@ -212,11 +225,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -244,11 +259,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -276,11 +293,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -308,11 +327,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -340,11 +361,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -372,11 +395,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -404,11 +429,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -436,11 +463,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -468,11 +497,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -500,11 +531,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -532,11 +565,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": {
@@ -569,11 +604,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "next",
+        "counted": null
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "next",
+        "counted": null
       }
     ],
     "bug": null,
@@ -601,11 +638,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": {
@@ -638,11 +677,18 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
+      },
+      {
+        "name": "Sketch the layout",
+        "state": "next",
+        "counted": null
       }
     ],
     "bug": null,
@@ -670,11 +716,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -700,11 +748,13 @@ window.BOARD.parts = [
     "steps": [
       {
         "name": "Write down the rule",
-        "state": "done"
+        "state": "done",
+        "counted": true
       },
       {
         "name": "Try it at one desk",
-        "state": "done"
+        "state": "done",
+        "counted": true
       }
     ],
     "bug": null,
@@ -727,16 +777,7 @@ window.BOARD.parts = [
     "goal": "Keep fines report clear and easy to check.",
     "state": "idea",
     "stateNote": null,
-    "steps": [
-      {
-        "name": "Write down the rule",
-        "state": "done"
-      },
-      {
-        "name": "Try it at one desk",
-        "state": "done"
-      }
-    ],
+    "steps": [],
     "bug": null,
     "conflict": null,
     "evidence": "The harbor log agrees with this.",

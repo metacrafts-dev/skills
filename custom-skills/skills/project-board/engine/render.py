@@ -4,7 +4,7 @@ from . import VERSION, filecap as F, project as P, safe, vtuple
 from .render_docs import doc_text, runbook as _docs, sweep as _sweep, write as _write_docs, write_bytes as _write_bytes, write_text as _write_text
 HIDDEN = safe.HIDDEN
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-ARRAYS = ("waiting", "guesses", "carrying", "decided", "lanes", "parts", "now", "risks", "lists", "tests", "notes", "docs")
+ARRAYS = ("waiting", "guesses", "carrying", "decided", "lanes", "parts", "architecture", "now", "risks", "lists", "tests", "notes", "docs")
 def _js_value(value):
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
     return raw.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
@@ -28,7 +28,7 @@ def _data_text(assignments):
                       ["window.BOARD.%s = %s;" % (k, _js_value(v)) for k, v in assignments]) + "\n"
 def _files(data):
     out = {key + ".js": _data_text([(key, data[key])]) for key in
-           ("meta", "waiting", "guesses", "carrying", "decided", "lanes", "parts", "now", "risks", "lists", "tests", "notes", "docs")}
+           ("meta", "waiting", "guesses", "carrying", "decided", "lanes", "parts", "architecture", "now", "risks", "lists", "tests", "notes", "docs")}
     out["changes.js"] = _data_text([("changes", data["changes"]), ("smaller", data["smaller"])])
     return out
 def _day_dirs(site, days_fd=None):

@@ -443,7 +443,7 @@ const projectlist = async () => {
 };
 
 const variants = async () => {
-  const empty = ['waiting', 'guesses', 'carrying', 'decided', 'lanes', 'parts', 'now', 'changes', 'risks', 'lists', 'tests', 'docs', 'notes'];
+  const empty = ['waiting', 'guesses', 'carrying', 'decided', 'lanes', 'parts', 'architecture', 'now', 'changes', 'risks', 'lists', 'tests', 'docs', 'notes'];
   for (const k of empty) writeBoard(k, 'window.BOARD.' + k + ' = [];');
   writeBoard('meta', 'window.BOARD.meta = { project: "Empty", snapshot: true, generated: "2026-12-27T02:15:00+02:00", recordAt: null, sources: [] };');
   await go('index.html');
@@ -476,7 +476,87 @@ const variants = async () => {
   check('untrusted: without a lane list the parts are still shown', await ev("document.querySelector('[data-missing]').textContent.includes('Missing: data/lanes.js') && document.querySelector('[data-map] .st-name').textContent === '<b>Bold</b> part'"));
 };
 
-const PARTS = { home, decisions, roadmap, documents, live, time, days, projectlist, variants };
+const architecture = async () => {
+  const menu = [];
+  for (const page of ['index.html', 'decisions.html', 'roadmap.html', 'architecture.html', 'documents.html']) {
+    await go(page, { query: '?menu' });
+    menu.push(await ev("(() => { const links = [...document.querySelectorAll('.nav a')]; const cur = links.find((a) => a.getAttribute('aria-current') === 'page'); return { words: links.map((a) => a.textContent), cur: cur && cur.textContent }; })()"));
+  }
+  check('architecture: the menu has five entries on every page, the right one current',
+    menu.length === 5 && menu.every((m) => m.words.length === 5 && JSON.stringify(m.words) === '["Home","Decisions","Roadmap","Architecture","Documents"]')
+    && menu.map((m) => m.cur).join() === 'Home,Decisions,Roadmap,Architecture,Documents', menu);
+  await go('architecture.html');
+  const g = await ev("(() => { const lead = document.querySelector('[data-lead]').textContent; const heads = [...document.querySelectorAll('[data-layers] > h2')].map((h) => h.textContent); const comps = [...document.querySelectorAll('.comp')].map((b) => { const s = getComputedStyle(b), name = b.querySelector('.comp-name'); return { id: b.getAttribute('data-comp'), name: name.textContent, dir: name.getAttribute('dir'), sub: b.querySelector('.comp-sub').textContent, bad: (b.querySelector('.comp-sub .bad') || {}).textContent, bar: !!b.querySelector('.bar'), fill: b.querySelector('.bar i') && b.querySelector('.bar i').style.width, exp: b.getAttribute('aria-expanded'), ctl: b.getAttribute('aria-controls'), h: b.getBoundingClientRect().height }; }); return { lead, heads, comps, loose: document.querySelector('[data-loose]').textContent, looseHidden: document.querySelector('[data-loose]').hidden }; })()");
+  check('architecture: the lead counts every part in a component once, rounded down',
+    g.lead === '13 of 17 steps of the first version are merged: 76%.', g.lead);
+  check('architecture: two layers with their names', JSON.stringify(g.heads) === '["What people use","What it runs on"]', g.heads);
+  const byId = {};
+  for (const c of g.comps) byId[c.id] = c;
+  check('architecture: a component with a percent only', byId['intake-desk'] && byId['intake-desk'].sub === '100% · 4 of 4 steps' && byId['intake-desk'].bar && byId['intake-desk'].fill === '100%' && byId['intake-desk'].exp === 'false', byId['intake-desk']);
+  check('architecture: a component in use with a percent', byId['renewal-line'] && byId['renewal-line'].sub === 'in use · 80% · 4 of 5 steps' && byId['renewal-line'].bar, byId['renewal-line']);
+  check('architecture: a component in use without counted steps says only in use', byId['phone-comp'] && byId['phone-comp'].sub === 'in use' && !byId['phone-comp'].bar, byId['phone-comp']);
+  check('architecture: a component without counted steps says no steps yet', byId['fines-paper'] && byId['fines-paper'].sub === 'no steps yet' && !byId['fines-paper'].bar, byId['fines-paper']);
+  check('architecture: a component of a broken part says has a bug in red',
+    byId['harbor-archive'] && byId['harbor-archive'].sub.startsWith('75% · 3 of 4 steps · ') && byId['harbor-archive'].bad === 'has a bug', byId['harbor-archive']);
+  check('architecture: components are at least 44px high and carry aria-controls', g.comps.every((c) => c.h >= 44 && c.ctl === 'arch-' + c.id), g.comps.map((c) => [c.id, c.h]));
+  check('architecture: parts that are in no component are one quiet line below', !g.looseHidden && g.loose.startsWith('Not counted here: ') && g.loose.includes('Monthly report') && !g.loose.includes('Members') && g.loose.endsWith('.'), g.loose);
+  const zero = await ev("(() => { const b = document.querySelector('[data-comp=\"members-comp\"]'), f = b.querySelector('.bar i'); return { sub: b.querySelector('.comp-sub').textContent, style: f.style.width, width: getComputedStyle(f).width, barBg: getComputedStyle(b.querySelector('.bar')).backgroundColor }; })()");
+  check('architecture: a component at 0 percent has an empty bar', zero.sub === '0% · 0 of 2 steps' && zero.style === '0%' && parseFloat(zero.width) === 0, zero);
+  const ar = byId['fines-paper'];
+  check('architecture: an Arabic component name keeps its full text and dir auto', ar && ar.name === 'ورق الغرامات' && ar.dir === 'auto', ar);
+  await click('[data-comp="harbor-archive"]');
+  const open = await ev("(() => { const b = document.querySelector('[data-comp=\"harbor-archive\"]'), p = document.getElementById('arch-harbor-archive'), grid = p.closest('.comp-panels').previousElementSibling; return { exp: b.getAttribute('aria-expanded'), hidden: p.hidden, cls: p.className, wide: p.getBoundingClientRect().width >= grid.getBoundingClientRect().width, what: p.textContent.includes('The archive of the harbor.'), links: [...p.querySelectorAll('h3 a')].map((a) => a.getAttribute('href')), states: [...p.querySelectorAll('.st-state')].map((x) => x.textContent), words: [...p.querySelectorAll('.steps .step-state')].map((x) => x.textContent) }; })()");
+  check('architecture: a click opens one full width panel below the grid of the layer',
+    open.exp === 'true' && !open.hidden && open.cls.includes('unfold') && open.wide && open.what, open);
+  check('architecture: the panel names the parts with a link to the roadmap and their state words',
+    JSON.stringify(open.links) === '["roadmap.html#archive","roadmap.html#covers"]' && JSON.stringify(open.states) === '["live, switched off","broken"]', open);
+  check('architecture: the word at the end of a step says ticket still open for a done step with an open ticket',
+    JSON.stringify(open.words) === '["done","done","done","ticket still open"]', open.words);
+  await click('[data-comp="desk-comp"]');
+  const other = await ev("(() => { const old = document.getElementById('arch-harbor-archive'), p = document.getElementById('arch-desk-comp'); return { oldHidden: old.hidden, oldExp: document.querySelector('[data-comp=\"harbor-archive\"]').getAttribute('aria-expanded'), exp: document.querySelector('[data-comp=\"desk-comp\"]').getAttribute('aria-expanded'), words: [...p.querySelectorAll('.steps .step-state')].map((x) => x.textContent) }; })()");
+  check('architecture: another component of the layer closes the first panel', other.oldHidden && other.oldExp === 'false' && other.exp === 'true', other);
+  check('architecture: a step that only plans says planning, not counted',
+    other.words.includes('planning, not counted') && other.words.includes('done'), other.words);
+  await click('[data-comp="desk-comp"]');
+  check('architecture: a second click closes the panel', await ev("document.getElementById('arch-desk-comp').hidden && document.querySelector('[data-comp=\"desk-comp\"]').getAttribute('aria-expanded') === 'false'"));
+  await click('[data-comp="renewal-line"]');
+  await ev("document.querySelector('[data-comp=\"renewal-line\"]').focus()");
+  await ev("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+  const esc = await ev("(() => { return { hidden: document.getElementById('arch-renewal-line').hidden, focus: document.activeElement.getAttribute('data-comp') }; })()");
+  check('architecture: Escape closes the panel and gives the focus back', esc.hidden && esc.focus === 'renewal-line', esc);
+  await go('architecture.html', { hash: '#harbor-archive' });
+  const hashed = await ev("(() => { const b = document.querySelector('[data-comp=\"harbor-archive\"]'), p = document.getElementById('arch-harbor-archive'), r = b.getBoundingClientRect(); return { hash: location.hash, exp: b.getAttribute('aria-expanded'), hidden: p.hidden, focus: document.activeElement.getAttribute('data-comp'), seen: r.top >= 0 && r.top < innerHeight }; })()");
+  check('architecture: a hash to a component opens it, scrolls to it and keeps the hash',
+    hashed.hash === '#harbor-archive' && hashed.exp === 'true' && !hashed.hidden && hashed.focus === 'harbor-archive' && hashed.seen, hashed);
+  const docs = await ev("(() => { document.querySelector('[data-comp=\"intake-desk\"]').click(); const p = document.getElementById('arch-intake-desk'); return { text: p.querySelector('.comp-docs').textContent, href: p.querySelector('.comp-docs a').getAttribute('href') }; })()");
+  check('architecture: the documents of a component are links', docs.text === 'Documents: intake.md' && docs.href === 'https://example.com/docs/intake.md', docs);
+  await go('roadmap.html', { hash: '#desk-scan' });
+  const card = await ev("(() => { const c = document.getElementById('part-card'); return [...c.querySelectorAll('.steps .step-state')].map((x) => x.textContent); })()");
+  check('architecture: the card of a part says planning for a step that does not count',
+    JSON.stringify(card) === '["done","done","planning"]', card);
+  writeBoard('architecture', 'window.BOARD.architecture = [];');
+  await go('architecture.html', { query: '?empty' });
+  const empty = await ev("(() => { return { lead: document.querySelector('[data-lead]').textContent, kids: document.querySelector('[data-layers]').children.length, comps: document.querySelectorAll('.comp').length, loose: document.querySelector('[data-loose]').hidden }; })()");
+  check('architecture: no layers says so and nothing else is shown', empty.lead === 'The components of this project are not described yet.' && empty.kids === 0 && empty.comps === 0 && empty.loose, empty);
+  writeBoard('architecture', 'window.BOARD.architecture = ' + JSON.stringify([{ id: 'only', name: 'Only layer', components: [{ id: 'quiet-comp', name: 'Quiet', what: null, inUse: true, done: 0, total: 0, percent: null, parts: ['phone-offline'], docs: [] }] }]) + ';');
+  await go('architecture.html', { query: '?nocount' });
+  const nocount = await ev("(() => { return { lead: document.querySelector('[data-lead]').textContent, sub: document.querySelector('.comp-sub').textContent }; })()");
+  check('architecture: no counted step says so in the lead and in use on the component',
+    nocount.lead === 'No step is counted yet.' && nocount.sub === 'in use', nocount);
+  writeBoard('architecture', 'window.BOARD.architecture = ' + JSON.stringify([{ id: 'wide', name: 'Wide', components: [{ id: 'c1', name: 'One', what: null, inUse: false, done: 1, total: 1, percent: 100, parts: ['intake'], docs: [] }] }]) + ';');
+  await go('architecture.html', { width: 360, query: '?narrow' });
+  check('architecture: no sideways scroll at 360px', await ev("document.documentElement.scrollWidth <= innerWidth"));
+  for (const width of [360, 390]) {
+    for (const page of ['architecture.html', 'index.html']) {
+      await go(page, { width, query: '?menu-' + width });
+      const line = await ev("(() => { const links = [...document.querySelectorAll('.nav a')]; const tops = [...new Set(links.map((a) => Math.round(a.getBoundingClientRect().top)))]; return { n: links.length, one: tops.length === 1, over: document.documentElement.scrollWidth > innerWidth, size: getComputedStyle(links[1]).fontSize, h: Math.min(...links.map((a) => a.getBoundingClientRect().height)), first: links[0].getBoundingClientRect().left, edge: document.querySelector('main h1').getBoundingClientRect().left }; })()");
+      check('menu: five entries in one line at ' + width + 'px on ' + page,
+        line.n === 5 && line.one && !line.over && parseFloat(line.size) >= 13 && line.h >= 44 && Math.abs(line.first - line.edge) < 1, line);
+    }
+  }
+};
+
+const PARTS = { home, decisions, roadmap, architecture, documents, live, time, days, projectlist, variants };
 
 async function main() {
   if (!existsSync(PAGE) || !existsSync(DATA)) { console.log('FAIL page folder or data folder not found: ' + PAGE + ' ' + DATA); process.exit(1); }

@@ -159,6 +159,18 @@ main { padding-block: 1.5rem 3rem; }
   .part-card { padding-inline-end: 1rem; }
 }
 
+/* Architecture: layers of components, one panel under the grid of a layer */
+.compgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 1rem 1.5rem; margin-block: .5rem 1.25rem; }
+.comp { display: flex; flex-direction: column; align-items: stretch; gap: .3rem; min-height: 44px; padding: .4rem 0; text-align: start; background: none; border: 0; color: inherit; cursor: pointer; }
+.comp:hover .comp-name { text-decoration: underline; text-decoration-thickness: 1px; }
+.comp[aria-expanded="true"] .comp-name { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: .2em; }
+.comp-name { font-weight: 500; line-height: 1.35; overflow-wrap: normal; hyphens: manual; }
+.comp .bar { position: relative; height: 4px; background: var(--line); }
+.comp .bar i { position: absolute; top: 0; bottom: 0; left: 0; background: var(--track); }
+.comp-sub { color: var(--quiet); font-size: .9375rem; }
+.comp-panels .st-state { display: inline; color: inherit; font-size: .9375rem; }
+.comp-docs { color: var(--quiet); font-size: .9375rem; }
+
 /* Documents */
 .docs { display: grid; grid-template-columns: 19rem minmax(0, 1fr); gap: 2rem; align-items: start; }
 .doc-side .side { margin-block: .5rem; } .doc-side .side > summary { color: var(--text); font-size: .875rem; font-weight: 600; }
@@ -186,8 +198,8 @@ main { padding-block: 1.5rem 3rem; }
 @media (min-width: 700px) { .terms { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 4px 1rem; } }
 @media (max-width: 699px) {
   .bar { gap: 0 .5rem; }
-  .nav { order: 3; width: 100%; margin-inline-start: 0; }
-  .nav a { padding-inline: .4rem; font-size: .9375rem; }
+  .nav { order: 3; width: 100%; margin-inline-start: 0; justify-content: space-between; flex-wrap: nowrap; }
+  .nav a { padding-inline: .15rem; font-size: .8125rem; }
   .nav a:first-child { padding-inline-start: 0; }
   .toggle { margin-inline-start: auto; }
   .term { display: block; }

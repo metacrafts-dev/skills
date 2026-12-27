@@ -7,6 +7,7 @@ window.BOARD = window.BOARD || {};
     home: ['meta', 'waiting', 'lanes', 'parts', 'now', 'changes', 'risks'],
     decisions: ['meta', 'waiting', 'guesses', 'carrying', 'decided'],
     roadmap: ['meta', 'lanes', 'parts', 'lists', 'tests'],
+    architecture: ['meta', 'parts', 'architecture'],
     documents: ['meta', 'docs', 'notes']
   };
   var ARABIC = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;

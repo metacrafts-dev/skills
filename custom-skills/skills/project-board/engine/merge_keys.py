@@ -75,6 +75,39 @@ def _step_name(step):
     return step.get("name") if isinstance(step, dict) else step
 
 
+def keep_step_marks(new_steps, form, old_steps, objects_keep):
+    """What a step keeps from the old step with the same name (stripped, case ignored), in place.
+
+    An entry of the form that is only a text keeps done, ticket and plan of that old step. An object
+    entry says everything itself; with objects_keep (saving a part again) it also keeps each mark it
+    does not name, and a step that keeps its done by name also keeps the old ticket when it names none."""
+    if not isinstance(old_steps, list):
+        return new_steps
+    old, forms = {}, {}
+    for step in old_steps:
+        if isinstance(step, dict) and isinstance(step.get("name"), str) and step["name"].strip():
+            old.setdefault(step["name"].strip().casefold(), step)
+    for entry in form if isinstance(form, list) else []:
+        name = entry if isinstance(entry, str) else entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and name.strip():
+            forms.setdefault(name.strip().casefold(), entry)
+    for step in new_steps:
+        old_step, entry = old.get(step["name"].casefold()), forms.get(step["name"].casefold())
+        if old_step is None or entry is None:
+            continue
+        text = isinstance(entry, str)
+        keeps = text or objects_keep
+        done_kept = keeps and not step.get("done") and bool(old_step.get("done"))
+        if done_kept:
+            step["done"] = old_step["done"]
+        if (text and not objects_keep) or done_kept:
+            if step.get("ticket") in (None, "") and old_step.get("ticket") not in (None, ""):
+                step["ticket"] = old_step["ticket"]
+        if keeps and (text or "plan" not in entry) and not step.get("plan") and old_step.get("plan") is True:
+            step["plan"] = True
+    return new_steps
+
+
 def _by_name(rows):
     out = {}
     for row in rows if isinstance(rows, list) else []:

@@ -11,7 +11,8 @@ For the first setup of a project, and when its plan has changed as a whole.
    - `state`: only what no script can see: idea, researched, planned, approved.
    - `steps`: 2 to 7, each with its ticket when it has one.
    - `plan`: `<branch>:<path>`. The command adds the fingerprint, so a changed plan shows.
-5. **Collect the open questions** for the owner: chat, tickets, plans, handoff files. Before you save one, search for its answer in later entries. An answered question on the board costs the owner's trust.
-6. **Offer the note.** `setup` printed a short text and the file that lacks it. Bring it in the way this project accepts changes, usually a small pull request.
+5. **Describe the architecture** with `board set board architecture:=...`: 3 to 5 layers from what people use down to what it runs on, 5 to 20 components in words the owner uses, each with its parts. `inUse` for what runs today. A step counts when it is merged; mark a step that only plans with `"plan": true`. Leave later wishes out: the page names them as not counted.
+6. **Collect the open questions** for the owner: chat, tickets, plans, handoff files. Before you save one, search for its answer in later entries. An answered question on the board costs the owner's trust.
+7. **Offer the note.** `setup` printed a short text and the file that lacks it. Bring it in the way this project accepts changes, usually a small pull request.
 
 Done when `board check` says nothing is due and the page shows the plan in the order the plan gives.

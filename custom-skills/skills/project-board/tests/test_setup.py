@@ -164,32 +164,32 @@ class SetupTest(BoardTest):
         self.assertFalse(os.path.exists(os.path.join(self.units, timer.SERVICE)))
         self.assertFalse(os.path.exists(os.path.join(self.units, timer.TIMER)))
 
-    def test_share_refuses_used_port_and_off_ends_only_started(self):
+    def test_tailscale_share_refuses_used_port_and_off_ends_only_started(self):
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         listener.listen(1)
         try:
             with self.assertRaises(RuntimeError):
-                share.share(port=port)
+                share.tailscale(port=port)
         finally:
             listener.close()
         os.makedirs(os.path.join(self.home, "dry"), exist_ok=True)
         project.write_json(os.path.join(self.home, "dry", "tailscale.json"),
                            {"stdout": "Available within your tailnet:\nhttps://box.example/\n"})
-        lines = share.share(port=port)
+        lines = share.tailscale(port=port)
         self.assertIn("https://box.example/", "\n".join(lines))
         log = read_text(os.path.join(self.home, "dry.log"))
         self.assertEqual(len([l for l in log.splitlines() if l == "tailscale 4"]), 1)
-        self.assertEqual(share.share(port=port), lines)
+        self.assertEqual(share.tailscale(port=port), lines)
         self.assertEqual(len([l for l in read_text(os.path.join(self.home, "dry.log")).splitlines()
                               if l == "tailscale 4"]), 1)
-        stopped = share.share(port=port, off=True)
+        stopped = share.tailscale(port=port, off=True)
         self.assertIn("stopped", "\n".join(stopped))
         log = read_text(os.path.join(self.home, "dry.log"))
         self.assertFalse(os.path.exists(os.path.join(self.home, "share.json")))
         count = log.count("tailscale 3")
-        share.share(port=port, off=True)
+        share.tailscale(port=port, off=True)
         self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("tailscale 3"), count)
 
     def test_fetchlib_mermaid_checks_sha256(self):

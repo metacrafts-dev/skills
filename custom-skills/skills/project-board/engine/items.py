@@ -4,7 +4,7 @@ import datetime
 import hashlib
 import json
 import re
-from . import safe
+from . import merge_keys, safe
 from .items_text import UNDO, _list, _text, missing
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 REVISION_FIELDS = ("kind", "ask", "explain", "options", "steps")
@@ -60,10 +60,8 @@ def unique_id(base, taken):
     while base[:44].rstrip("-") + "-" + str(n) in taken: n += 1
     return base[:44].rstrip("-") + "-" + str(n)
 def _about(value):
-    if isinstance(value, list):
-        return [x for x in value if isinstance(x, (str, dict)) and x not in ("", {})]
-    if isinstance(value, str) and value.strip(): return [value.strip()]
-    return []
+    if isinstance(value, list): return [x for x in value if isinstance(x, (str, dict)) and x not in ("", {})]
+    return [value.strip()] if isinstance(value, str) and value.strip() else []
 def _id_from(raw, text, prefix):
     value = raw.get("id")
     if value not in (None, ""):
@@ -152,7 +150,15 @@ def _part_steps(value):
             step = {"name": _text(entry.get("name")) or "step"}
             if entry.get("ticket") not in (None, ""): step["ticket"] = entry.get("ticket")
             if isinstance(entry.get("done"), str) and entry["done"].strip(): step["done"] = entry["done"]
+            if "plan" in entry and entry["plan"] is True: step["plan"] = True
+            elif "plan" in entry and entry["plan"] is not False and entry["plan"] is not None:
+                raise ValueError("plan of a step must be true or false.")
             steps.append(step)
+    seen = set()
+    for step in steps:
+        key = step["name"].strip().casefold()
+        if key in seen: raise ValueError("Two steps are called %s. Give each step its own name." % step["name"])
+        seen.add(key)
     return steps
 def part(raw, now, by, old=None):
     """old: the part as it is in the record. Every field the form does not contain is kept; null clears one."""
@@ -167,9 +173,8 @@ def part(raw, now, by, old=None):
     if not isinstance(state, str) or state.strip().lower() not in PART_STATES:
         raise ValueError("State must be idea, researched, planned or approved.")
     order = raw.get("order", 0)
-    if isinstance(order, bool): order = 0
-    elif isinstance(order, str) and order.strip().lstrip("-").isdigit(): order = int(order.strip())
-    elif not isinstance(order, int): order = 0
+    if isinstance(order, bool) or not isinstance(order, int):
+        order = int(order.strip()) if isinstance(order, str) and order.strip().lstrip("-").isdigit() else 0
     plan = raw.get("plan")
     item = dict(raw)
     item.update({
@@ -221,7 +226,7 @@ def set_field(item, field, value, known_terms=None):
         if not isinstance(value, list): raise ValueError("steps must be a list.")
         if new.get("kind") in ("decision", "action"):
             new["steps"] = [s if isinstance(s, str) else _text(s.get("name")) for s in value if isinstance(s, (str, dict))]
-        else: new["steps"] = _part_steps(value)
+        else: new["steps"] = merge_keys.keep_step_marks(_part_steps(value), value, new.get("steps"), False)
     elif field == "options":
         if not isinstance(value, list): raise ValueError("options must be a list.")
         options = []

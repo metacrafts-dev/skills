@@ -12,7 +12,8 @@ Missing knowledge is `null` and must be shown as missing, never as fine.
 | carrying.js | `carrying` | `[{ask, words, at, state}]` answered, not carried out yet |
 | decided.js | `decided` | `[{id, ask, words, at, home:{label,url}}]` newest first; `words` = the owner's exact words or null |
 | lanes.js | `lanes` | `[{id, name, serial:true\|false}]` first one is the core lane |
-| parts.js | `parts` | `[{id, name, lane, after:["partId"], goal, state, stateNote, steps:[{name, state:"done"\|"now"\|"next"}], bug:{what,since,label,url}\|null, conflict:"..."\|null, evidence, stateNote\|null, tests:"passed"\|"failed"\|"unknown"\|null, moved, links:[{label,url}]}]` in order within a lane |
+| parts.js | `parts` | `[{id, name, lane, after:["partId"], goal, state, stateNote, steps:[{name, state:"done"\|"now"\|"next", counted:true\|false\|null}], bug:{what,since,label,url}\|null, conflict:"..."\|null, evidence, stateNote\|null, tests:"passed"\|"failed"\|"unknown"\|null, moved, links:[{label,url}]}]` in order within a lane; a step with `counted` null only plans and does not count as progress, and a done step whose ticket is not completed (open, or closed as not planned or duplicate) has `counted` false |
+| architecture.js | `architecture` | `[{id, name, components:[{id, name, what, inUse:true\|false, done:int, total:int, percent:int\|null, parts:["partId"], docs:[{label, url}]}]}]`; `percent` is null when no step counts; `parts` names only parts that exist in `parts` |
 | now.js | `now` | `[{part, what, who, branch, moved, state:"working"\|"waiting for a test run"\|"silent"\|"paused"}]`; a finished part with nobody at work is left out |
 | changes.js | `changes`, `smaller` | `[{at, kind:"started"\|"step"\|"completed"\|"bug"\|"fixed"\|"released"\|"decided", part, text, label, url}]` newest first; `smaller = {count, since, text}` |
 | risks.js | `risks` | `[{what, why, label, url}]` |

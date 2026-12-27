@@ -1,5 +1,5 @@
 """Command line of the project board."""
-import inspect, json, os, sys
+import json, os, sys
 from . import cli_check, cli_ops, items, project as project_mod
 OUTSIDE = "This folder is in no git repository."
 NO_BOARD = "This project has no board yet. Run: board setup"
@@ -204,32 +204,48 @@ def _cmd_sync(rest):
     except Exception as exc: raise Stop("Refused: %s" % exc, 1)
     return 0
 def _cmd_share(rest):
-    usage = "Usage: board share [--off] [--port N]"; pos, opts, flags = _args(rest, ("--port",), ("--off",), usage); _require(not pos, usage)
+    usage = "Usage: board share [--tailscale [--port N]] [--off]"
+    pos, opts, flags = _args(rest, ("--port",), ("--off", "--tailscale"), usage); _require(not pos, usage)
+    _require("--port" not in opts or "--tailscale" in flags, usage)
     try: port = int(opts.get("--port", 8088))
     except ValueError: raise Stop("--port needs a number.", 2)
     _require(1 <= port <= 65535, "The port must be 1-65535."); _require(bool(project_mod.find(os.getcwd())), OUTSIDE, 1)
     from . import share
     try:
-        if "--off" in flags:
-            if hasattr(share, "off"): lines = share.off()
-            elif "off" in inspect.signature(share.share).parameters: lines = share.share(port=port, off=True)
-            elif "on" in inspect.signature(share.share).parameters: lines = share.share(port=port, on=False)
-            else: lines = share.share(port=port, off=True)
-        else: lines = share.share(port=port)
+        if "--tailscale" in flags: lines = share.tailscale(port=port, off="--off" in flags)
+        else: lines = share.share(off="--off" in flags)
     except Stop: raise
     except Exception as exc: raise Stop("Refused: %s" % exc, 1)
     _emit_lines(lines if isinstance(lines, list) else ([str(lines)] if lines is not None else [])); return 0
+def _cmd_serve(rest):
+    """Hidden, like _adapter: the page server the share unit runs; not in the help."""
+    _require(len(rest) == 1 and rest[0].isdigit(), "Usage: board _serve <port>", 2)
+    from . import web
+    web.serve(int(rest[0])); return 0
 def _cmd_remove(rest):
-    """Closing a project: the registration and the state folder go, the branch in the repository stays."""
+    """Closing a project: the registration and the state folder go, the branch in the repository stays.
+
+    The last project also ends the board's own leftovers: the timer and everything sharing started.
+    """
     _require(len(rest) <= 1, "Usage: board remove [<id>]")
     if rest: item_id = rest[0]
     else: project = project_mod.find(os.getcwd()); _require(bool(project), OUTSIDE, 1); item_id = project.id
     _require(project_mod.remove(item_id), "Not registered: %s." % item_id, 1)
-    print("Removed: %s. Its state folder is gone; the board branch stays in the repository." % item_id); return 0
+    print("Removed: %s. Its state folder is gone; the board branch stays in the repository." % item_id)
+    folder = os.path.join(project_mod.paths()["home"], "projects")
+    try: names = os.listdir(folder)
+    except OSError: names = []
+    if not any(name.endswith(".json") for name in names):  # an unreadable registration still counts
+        from . import share as share_mod, timer
+        note = [line for line in share_mod.teardown() if not line.startswith("nothing to stop")]
+        if timer.remove() == "removed": note.append("removed the timer")
+        for line in note: print(line)
+    return 0
 def _cmd_where(rest):
     """The address when the page is shared, and always the file to open."""
     _require(not rest, "Usage: board where"); project, store = _context(); address = None
-    for path in (os.path.join(project.state_dir, "share.json"), os.path.join(project.home, "share.json")):
+    for path in (os.path.join(project.home, "tunnel.json"), os.path.join(project.state_dir, "share.json"),
+                 os.path.join(project.home, "share.json")):
         data = project_mod.read_json(path, None)
         if isinstance(data, dict):
             value = data.get("url") or data.get("address") or data.get("site")
@@ -239,6 +255,7 @@ def _cmd_where(rest):
 def _dispatch(args):
     if not args or args[0] in ("help", "-h", "--help"): return _help()
     cmd, rest = args[0], args[1:]
+    if cmd == "_serve": return _cmd_serve(rest)
     table = {"ask": _cmd_ask, "part": _cmd_part, "answer": _cmd_answer, "set": _cmd_set, "note": _cmd_note, "bug": _cmd_bug, "fix": _cmd_fix, "done": _cmd_done, "ok": _cmd_ok, "check": _cmd_check, "show": _cmd_show, "retry": _cmd_retry, "setup": _cmd_setup, "sync": _cmd_sync, "share": _cmd_share, "remove": _cmd_remove, "where": _cmd_where}
     if cmd not in table: raise Stop("Unknown command: %s. Run: board help" % cmd, 2)
     return table[cmd](rest)

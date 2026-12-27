@@ -51,8 +51,10 @@ class CliTest(BoardTest):
         self.inbox_mod = self._install("inbox", put=fake_put, take=lambda pid: [e for e in INBOX if e["project"] == pid])
         self.sync_mod = self._install("sync", wake=lambda project: WAKE.append(project.id), sync=lambda project, by, force=False: SYNC_CALLS.append((project.id, by, force)) or {"ok": True}, sync_all=lambda: SYNC_ALL.append(True))
         self.setup_mod = self._install("setup", run=lambda cwd: SETUP_RUN.append(cwd) or ["made board branch", "already there timer"])
-        self.share_mod = self._install("share", share=lambda port=8088, off=False: SHARE_CALLS.append((port, off)) or (["stopped"] if off else ["http://example.invalid:8088"]))
-        self.timer_mod = self._install("timer", state=lambda: dict(TIMER_STATE))
+        self.share_mod = self._install("share", share=lambda off=False: SHARE_CALLS.append(("tunnel", off)) or (["stopped"] if off else ["https://board.example.com/"]),
+                                        tailscale=lambda port=8088, off=False: SHARE_CALLS.append((port, off)) or (["stopped"] if off else ["http://example.invalid:8088"]),
+                                        teardown=lambda: [])
+        self.timer_mod = self._install("timer", state=lambda: dict(TIMER_STATE), remove=lambda: "none")
     def tearDown(self):
         for full, mod in self._saved_modules.items():
             if mod is None: sys.modules.pop(full, None)
@@ -251,13 +253,16 @@ class CliTest(BoardTest):
         code, out = self.run_cli(["sync", "--all"]); self.assertEqual(code, 0); self.assertEqual(SYNC_ALL, [True])
         code, out = self.run_cli(["sync", "--force"]); self.assertEqual(code, 0); self.assertEqual(SYNC_CALLS[-1][0], self.project.id); self.assertTrue(SYNC_CALLS[-1][2])
         code, out = self.run_cli(["sync", "--bogus"]); self.assertEqual(code, 2)
-        code, out = self.run_cli(["share"]); self.assertEqual(code, 0); self.assertEqual(SHARE_CALLS[-1], (8088, False))
-        code, out = self.run_cli(["share", "--port", "9000", "--off"]); self.assertEqual(code, 0); self.assertEqual(SHARE_CALLS[-1], (9000, True))
+        code, out = self.run_cli(["share"]); self.assertEqual(code, 0); self.assertEqual(SHARE_CALLS[-1], ("tunnel", False))
+        code, out = self.run_cli(["share", "--port", "9000"]); self.assertEqual(code, 2); self.assertIn("Usage:", out)
+        code, out = self.run_cli(["share", "--tailscale", "--port", "9000", "--off"]); self.assertEqual(code, 0); self.assertEqual(SHARE_CALLS[-1], (9000, True))
         code, out = self.run_cli(["share", "--port", "x"]); self.assertEqual(code, 2)
         code, out = self.run_cli(["share"], cwd=self.root); self.assertEqual(code, 1)
         code, out = self.run_cli(["where"]); self.assertEqual(code, 0); self.assertEqual(out.splitlines(), ["file://" + os.path.join(self.project.site_dir, "index.html")])
         project_mod.write_json(os.path.join(self.home, "share.json"), {"url": "https://box.example/", "port": 8088})
         code, out = self.run_cli(["where"]); self.assertEqual(code, 0); self.assertEqual(out.splitlines(), ["https://box.example/", "file://" + os.path.join(self.project.site_dir, "index.html")])
+        project_mod.write_json(os.path.join(self.home, "tunnel.json"), {"url": "https://tunnel.example/", "port": 8089})
+        code, out = self.run_cli(["where"]); self.assertEqual(code, 0); self.assertEqual(out.splitlines(), ["https://tunnel.example/", "file://" + os.path.join(self.project.site_dir, "index.html")])
         code, out = self.run_cli(["where", "extra"]); self.assertEqual(code, 2)
         project_mod.register(self.project, "tester"); code, out = self.run_cli(["remove", self.project.id]); self.assertEqual(code, 0); self.assertIn("Removed", out)
         code, out = self.run_cli(["remove", "missing-id"]); self.assertEqual(code, 1)

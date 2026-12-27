@@ -39,5 +39,5 @@ A decision that also stands in a ticket or document gets `--home <place>`: the b
 ## When you need more
 
 - The project keeps test logs, checklists, plans on another branch, or owner questions in an unusual place: [guides/settings.md](guides/settings.md).
-- The owner wants the page on a phone or another computer: ask first, then `board share`.
+- The owner wants the page on a phone or another computer: ask first, then [guides/share.md](guides/share.md): a permanent address behind a sign-in.
 - You change the engine itself: [guides/design.md](guides/design.md).

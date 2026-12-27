@@ -11,6 +11,7 @@ They are kept in `board.json` on the `board` branch. Change one with `board set 
 | `readRefs` | where documents are read, first match wins. An entry with `paths` gives only those |
 | `denyPaths` | documents that never appear, as patterns. Secrets and `.env` files are always left out |
 | `lanes` | `[{"id", "name", "serial"}]`; the first one is the line the map follows |
+| `architecture` | `[{"id", "name", "components": [{"id", "name", "what", "parts": [part ids], "inUse", "docs": ["<ref>:<path>"]}]}]`; `inUse` is false without it; `[]` clears it |
 | `limits` | `recordBehindMinutes`, `questionHours`, `silentMinutes` |
 | `push` | false keeps the board on this computer. Public projects are never pushed |
 

@@ -5,7 +5,7 @@ which may call it again when the branch moved, so it only reads through `read` a
 """
 import re
 
-from . import boardjson, cli_check, items, project as project_mod
+from . import boardjson, cli_check, items, merge_keys, project as project_mod
 from .cli_queue import at, check_expected, expected, told_id
 
 PLAN = re.compile(r"^([^:]+):(.+)@([0-9a-fA-F]{4,40})$")
@@ -205,11 +205,8 @@ def compute(project, store, op, args, by, read):
         old = read("parts/%s.json" % raw["id"]) if isinstance(raw.get("id"), str) else None
         old = old if isinstance(old, dict) else None
         item = items.part(raw, now, by, old=old)
-        if old and isinstance(old.get("steps"), list):
-            dones = {str(s.get("name")): s.get("done") for s in old["steps"] if isinstance(s, dict) and s.get("done")}
-            for step in item["steps"]:
-                if not step.get("done") and str(step.get("name")) in dones:
-                    step["done"] = dones[str(step.get("name"))]
+        if isinstance(raw.get("steps"), list) and isinstance(old, dict) and isinstance(old.get("steps"), list):
+            item["steps"] = merge_keys.keep_step_marks(item["steps"], raw["steps"], old["steps"], True)
         return {"parts/%s.json" % item["id"]: item}, ["Saved: %s." % item["id"]]
     if op == "answer":
         item_id = args["id"]

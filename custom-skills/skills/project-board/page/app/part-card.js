@@ -40,7 +40,8 @@
     if (steps.length) {
       c.appendChild(el('div', null, el('h4', { class: 't' }, 'Steps'),
         el('ol', { class: 'steps' }, steps.map(function (s) {
-          return el('li', null, el('span', null, s.name), el('span', { class: 'step-state' }, s.state || 'state not known'));
+          var word = s.counted === null ? 'planning' : (s.state || 'state not known');
+          return el('li', null, el('span', null, s.name), el('span', { class: 'step-state' }, word));
         }))));
     }
     fact(dl2, 'Needs first', before.length ? before.join(', ') : 'nothing');
