@@ -87,7 +87,7 @@ ids match `^[a-z0-9][a-z0-9-]{1,47}$`. JSON sorted, 2 spaces, UTF-8, final newli
 
 **engine/fetchlib.py**: `mermaid()->bool`: downloads mermaid@13.0.0 from jsdelivr into state once, checks sha256, copies to `site/<slug>/lib/`; else page shows diagram source.
 
-**engine/ring.py**: `ring(project,waiting,stopped,timeout=None)->str`. One message for all new questions, once per id and `asked`. A `later` question never rings; first refresh stores `done:false`, so removing `later` rings it once. Token/chat files from `~/.config/project-board/ring.json` {tokenFile,tokenKey,chatIdFile,link}; curl gets address, chat id, parse mode and text only via `--config -` on stdin (arguments just `-sS --max-time 20 --config -`); text is cleaned. No file: no ringing.
+**engine/ring.py**: `ring(project,waiting,stopped,timeout=None)`, `trouble`. One message for all new questions, once per id/`asked`; `later` never rings; first refresh=`done:false`. Never done without a sent message; 5 tries→hourly (`lastTry`,`clock.age`; old done+tries-5=due). `ring.json`{tokenFile,tokenKey,chatIdFile,link}; `tokenFile` may hold dotenv `NAME=value` for `tokenKey` (`export`/quotes/comments; no line+`=`=None). `failing`{since,why≤120,cleaned,no-token/chat} in `rung.json` until one goes through; `trouble`=fail-sentence=page risk+`check` line; token/chat missing=`"<file> gives no key"`. curl `--config -`; text cleaned; no file: no ringing.
 
 **engine/adapters/<name>.py**: `NAME`, `EVERY`, `detect(project,settings)->bool`, `collect(project,settings,before)->dict`; raises on failure.
 

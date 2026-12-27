@@ -81,6 +81,32 @@ class SetupTest(BoardTest):
         self.assertIn("already there: the note in CLAUDE.md", "\n".join(third))
         self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("systemctl 3"), 1)
 
+    def test_note_says_merged_and_an_older_wording_still_counts_as_there(self):
+        note = read_text(os.path.join(SKILL_ROOT, "forms", "note.md"))
+        self.assertIn("- A step of a named part is merged (built is not enough), or a part breaks or is fixed:", note)
+        self.assertNotIn("is finished", note)
+        repo = self.repo()
+        old = ("# Agents\n\n## Project board\nThe owner reads a live board. Save to it with `board`.\n"
+               "- You need the owner to decide or do something: `board ask` (prints the form). One question each.\n"
+               "- A step of a named part is finished, or a part breaks or is fixed: `board done <part> <step>`.\n\n## Other\n")
+        write_text(os.path.join(repo, "AGENTS.md"), old)
+        with mock.patch.object(sync, "sync", side_effect=fake_sync):
+            lines = setup.run(repo)
+        self.assertIn("already there: the note in AGENTS.md", "\n".join(lines))
+        self.assertNotIn("needs you: add this note", "\n".join(lines))
+        write_text(os.path.join(repo, "AGENTS.md"), "# Agents\n\n## Project board\nEvery round: board help, then do what it lists.\n")
+        with mock.patch.object(sync, "sync", side_effect=fake_sync):
+            lines = setup.run(repo)
+        self.assertIn("already there: the note in AGENTS.md", "\n".join(lines))
+        write_text(os.path.join(repo, "AGENTS.md"), "# Agents\n\n## Project board\nRead the page before you start.\n")
+        with mock.patch.object(sync, "sync", side_effect=fake_sync):
+            lines = setup.run(repo)
+        self.assertIn("needs you: add this note to AGENTS.md", "\n".join(lines))
+        write_text(os.path.join(repo, "AGENTS.md"), "# Agents\n")
+        with mock.patch.object(sync, "sync", side_effect=fake_sync):
+            lines = setup.run(repo)
+        self.assertIn("needs you: add this note to AGENTS.md", "\n".join(lines))
+
     def test_setup_by_five_processes_at_once(self):
         repo = self.repo()
         procs = [subprocess.Popen([BOARD, "setup"], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

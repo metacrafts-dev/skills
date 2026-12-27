@@ -40,9 +40,12 @@ def _rows(function, project_id):
 
 
 def sending_lines(project, sync_data):
-    """What sync.json says about sending and about the saves; when it says nothing, the inbox itself."""
+    """What check says first: the phone, how sending to the remote went, what waits in the inbox."""
     data = sync_data if isinstance(sync_data, dict) else {}
     lines = []
+    try: from . import ring; trouble = ring.trouble(project)
+    except Exception: trouble = None
+    if trouble: lines.append(cut(trouble))
     exchange = data.get("exchange")
     if isinstance(exchange, dict):
         result = exchange.get("result")

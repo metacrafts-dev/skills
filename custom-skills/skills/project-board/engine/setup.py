@@ -37,8 +37,7 @@ def _version(root):
             found = re.search(r"VERSION\s*=\s*[\"']([^\"']+)[\"']", text)
             if found:
                 return found.group(1)
-        elif text.split():
-            return text.split()[0].lstrip("v")
+        elif text.split(): return text.split()[0].lstrip("v")
     return None
 
 def _by():
@@ -170,16 +169,19 @@ def _timer_line():
         return result
     return "made the timer: %s" % result
 
+def _board_section(text):
+    """The ## Project board section of a rules file, whatever its wording; "" when there is none."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == "## Project board"), None)
+    if start is None: return ""
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
 def _note(found, cwd):
     root = found.repo if found.repo and os.path.isdir(found.repo) else cwd
-    claude = os.path.join(root, "CLAUDE.md")
     agents = os.path.join(root, "AGENTS.md")
-    if os.path.isfile(claude):
-        target = claude
-    elif os.path.isfile(agents):
-        target = agents
-    else:
-        target = agents
+    claude = os.path.join(root, "CLAUDE.md")
+    target = claude if os.path.isfile(claude) else agents
     try:
         with open(os.path.join(_root(), "forms", "note.md"), "r", encoding="utf-8") as handle:
             note = handle.read().strip()
@@ -191,8 +193,12 @@ def _note(found, cwd):
             existing = handle.read()
     except OSError:
         existing = ""
+    there = "already there: the note in %s" % name
     if note and note in existing:
-        return ["already there: the note in %s" % name]
+        return [there]
+    section = _board_section(existing)
+    if note and section and ("board help" in section or "board ask" in section):
+        return [there]  # an older wording of the note still tells the agent about the board
     return ["needs you: add this note to %s:\n\n%s" % (name, note)]
 
 def busy(pid):

@@ -181,6 +181,22 @@ class CliTest(BoardTest):
         code, out = self.run_cli(["show", "board"]); self.assertEqual(code, 0); self.assertEqual(json.loads(out)["projectBoard"], 1)
         code, out = self.run_cli(["show", "record-stor"]); self.assertEqual(code, 1); self.assertIn("record-store", out)
         code, out = self.run_cli(["done", "record-store", "1"]); self.assertEqual(code, 1)
+    def test_done_step_says_it_counts_when_merged(self):
+        self.make_board()
+        raw = {"id": "mover", "name": "Mover", "lane": "core", "state": "planned", "steps": ["Build it", "Merge it"]}
+        code, out = self.run_cli(["part", "-"], stdin=io.StringIO(json.dumps(raw))); self.assertEqual(code, 0, out)
+        code, out = self.run_cli(["done", "mover", "Build it"])
+        self.assertEqual(code, 0, out); self.assertTrue(self.record("parts/mover.json")["steps"][0]["done"])
+        self.assertIn("A step counts as done when it is merged into main. Only built? Take the mark away: board set <part> steps:=...", out)
+        STORE_DATA[self.project.id]["files"]["board.json"].pop("mainRef")
+        code, out = self.run_cli(["done", "mover", "Merge it"])
+        self.assertEqual(code, 0, out); self.assertIn("merged into the main branch. Only built?", out)
+        code, out = self.run_cli(["ask", "-"], stdin=io.StringIO(json.dumps(decision()))); self.assertEqual(code, 0)
+        code, out = self.run_cli(["answer", "pick-store", "a", "--words", "Use the branch."]); self.assertEqual(code, 0, out)
+        code, out = self.run_cli(["done", "pick-store"])
+        self.assertEqual(code, 0, out); self.assertNotIn("Only built?", out)
+        code, out = self.run_cli(["done", "mover"])
+        self.assertEqual(code, 2, out); self.assertNotIn("Only built?", out)
     def test_decision_done_ok_and_check(self):
         self.make_board(); code, out = self.run_cli(["ask", "-"], stdin=io.StringIO(json.dumps(decision()))); self.assertEqual(code, 0)
         code, out = self.run_cli(["done", "pick-store"]); self.assertEqual(code, 1); self.assertIn("Not answered yet", out)

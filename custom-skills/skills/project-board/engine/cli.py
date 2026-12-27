@@ -150,11 +150,19 @@ def _cmd_bug(rest):
     project, store = _context(); return _saved(project, store, "bug", {"id": pos[0], "what": pos[1], "ticket": opts.get("--ticket")}, project_mod.tool())
 def _cmd_fix(rest):
     _require(len(rest) == 1, "Usage: board fix <part>"); project, store = _context(); return _saved(project, store, "fix", {"id": rest[0]}, project_mod.tool())
+def _done_hint(store):
+    """The one line after a step was marked done: done means merged, built is not enough."""
+    board = store.read("board.json")
+    main = board.get("mainRef") if isinstance(board, dict) and isinstance(board.get("mainRef"), str) and board.get("mainRef").strip() else None
+    return "A step counts as done when it is merged into %s. Only built? Take the mark away: board set <part> steps:=..." % (main or "the main branch")
+
 def _cmd_done(rest):
     _require(len(rest) in (1, 2), "Usage: board done <id> | board done <part> <step>"); project, store = _context()
     args = {"id": rest[0], "step": rest[1] if len(rest) == 2 else None}
     if len(rest) == 1: args = _with_revision(store, rest[0], args)
-    return _saved(project, store, "done", args, project_mod.tool())
+    code = _saved(project, store, "done", args, project_mod.tool())
+    if len(rest) == 2: _emit(_done_hint(store))
+    return code
 def _cmd_ok(rest):
     _require(len(rest) == 1, "Usage: board ok <id>"); item_id = rest[0]; project, store = _context()
     _require(bool(cli_check.locate(store.read, item_id, ("decision", "part"))), cli_check.unknown_message(store, item_id, ("decision", "part")), 1)

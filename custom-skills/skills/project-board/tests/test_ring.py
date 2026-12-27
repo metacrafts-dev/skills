@@ -1,7 +1,17 @@
 """Tests for engine.ring."""
-import json, os
+import datetime, json, os
+from unittest import mock
 from tests.base import BoardTest, fake
-from engine import project, ring
+from engine import project, ring, store as store_mod, sync, sync_sources
+
+T1 = "2026-01-02T00:00:00+00:00"
+T2 = "2026-01-03T00:00:00+00:00"
+
+
+def settings():
+    return {"projectBoard": 1, "name": "demo", "mainRef": "main", "readRefs": [], "denyPaths": [],
+            "adapters": {}, "lanes": [{"id": "core", "name": "Core", "serial": True}],
+            "limits": {"recordBehindMinutes": 60, "questionHours": 24, "silentMinutes": 20}, "push": False}
 
 class RingTest(BoardTest):
     def setup_ring(self, found):
@@ -123,3 +133,166 @@ class RingTest(BoardTest):
         self.assertNotIn("424242", self.log_text())
         self.assertNotIn("api.telegram.org", self.log_text())
         self.assertIn("A clean question", self.log_text())
+
+    def test_secret_reads_dotenv_quotes_export_comments_and_never_a_whole_file(self):
+        found = project.find(self.repo())
+        os.makedirs(self.config, exist_ok=True)
+        path = os.path.join(self.config, "token.env")
+        cases = [
+            ("BOT_TOKEN=plain123\n", "plain123"),
+            ("export BOT_TOKEN=plain123\n", "plain123"),
+            ("  export   BOT_TOKEN = plain123  \n", "plain123"),
+            ('BOT_TOKEN="quoted value"\n', "quoted value"),
+            ("BOT_TOKEN='single quoted'\n", "single quoted"),
+            ("# BOT_TOKEN=nope\nOTHER_KEY=x\nexport BOT_TOKEN = 'real one'\n", "real one"),
+            ("BOT_TOKEN=   \n", None),
+        ]
+        for text, want in cases:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            self.assertEqual(ring._secret(path, "BOT_TOKEN"), want, text)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("OTHER=one\nMORE=two\n")
+        self.assertIsNone(ring._secret(path, "BOT_TOKEN"))  # a whole dotenv is never the secret
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("just-a-bare-token\n")
+        self.assertEqual(ring._secret(path, "BOT_TOKEN"), "just-a-bare-token")  # no = anywhere: the bare text
+
+    def test_a_keyless_whole_file_is_trouble_and_rings_nothing(self):
+        found = project.find(self.repo())
+        os.makedirs(self.config, exist_ok=True)
+        token_path = os.path.join(self.config, "token.env")
+        chat_path = os.path.join(self.config, "chat.txt")
+        with open(token_path, "w", encoding="utf-8") as handle:
+            handle.write("OTHER=one\n")
+        with open(chat_path, "w", encoding="utf-8") as handle:
+            handle.write("424242\n")
+        project.write_json(os.path.join(self.config, "ring.json"),
+                           {"tokenFile": "token.env", "tokenKey": "BOT_TOKEN", "chatIdFile": "chat.txt"})
+        ring.ring(found, [], None)  # the first refresh only marks
+        self.assertEqual(ring.ring(found, [{"id": "q1", "ask": "Hi", "asked": T1}], None), "no ring settings")
+        self.assertEqual(self.curls(), [])
+        self.assertEqual(ring.trouble(found),
+                         "Messages to the phone cannot be sent: %s gives no key" % token_path)
+
+    def test_a_missing_token_file_is_trouble_while_ring_json_exists(self):
+        found = project.find(self.repo())
+        os.makedirs(self.config, exist_ok=True)
+        token_path = os.path.join(self.config, "token.env")
+        with open(os.path.join(self.config, "chat.txt"), "w", encoding="utf-8") as handle:
+            handle.write("424242\n")
+        project.write_json(os.path.join(self.config, "ring.json"),
+                           {"tokenFile": "token.env", "tokenKey": "BOT_TOKEN", "chatIdFile": "chat.txt"})
+        self.assertEqual(ring.trouble(found),
+                         "Messages to the phone cannot be sent: %s gives no key" % token_path)
+        with open(os.path.join(self.config, "ring.json"), "w", encoding="utf-8") as handle:
+            handle.write("{}")
+        self.assertIsNone(ring.trouble(found))  # no usable ring.json: no trouble
+
+    def test_the_curl_stdin_config_holds_the_right_address(self):
+        found = project.find(self.repo())
+        token = self.setup_ring(found)
+        seen = {}
+
+        def fake_run(program, args, input=None, timeout=20, check=True):
+            seen.update({"program": program, "args": args, "input": input})
+            return '{"ok": true}'
+
+        with mock.patch.object(project, "run", fake_run):
+            ring.ring(found, [], None)  # the first refresh only marks
+            self.assertEqual(ring.ring(found, [{"id": "q1", "ask": "Hello", "asked": T1}], None), "rung 1")
+        self.assertEqual(seen["program"], "curl")
+        self.assertEqual(seen["args"], ["-sS", "--max-time", "20", "--config", "-"])
+        self.assertIn('url = "https://api.telegram.org/bot%s/sendMessage"' % token, seen["input"])
+        self.assertIn('data-urlencode = "chat_id=424242"', seen["input"])
+        self.assertIn('data-urlencode = "parse_mode=HTML"', seen["input"])
+        self.assertIn("Hello", seen["input"])
+        self.assertNotIn(token, self.log_text())
+        self.assertNotIn("424242", self.log_text())
+
+    def test_failing_says_why_then_retries_hourly_then_success_clears_it(self):
+        found = project.find(self.repo())
+        self.setup_ring(found)
+        dry = os.path.join(self.home, "dry")
+        os.makedirs(dry, exist_ok=True)
+        project.write_json(os.path.join(dry, "curl.json"),
+                           {"stdout": '{"ok": false, "description": "Not Found"}'})
+        waiting = [{"id": "q1", "ask": "One", "asked": T1}, {"id": "q2", "ask": "Two", "asked": T2}]
+        ring.ring(found, [], None)  # the first refresh only marks
+        self.assertEqual(ring.ring(found, waiting, None), "send failed")
+        path = os.path.join(found.state_dir, "rung.json")
+        rung = project.read_json(path)
+        self.assertEqual(rung["failing"]["why"], "Not Found")
+        self.assertTrue(rung["failing"]["since"])
+        self.assertEqual(rung["questions"]["q1"]["tries"], 1)
+        self.assertEqual(rung["questions"]["q1"]["done"], False)
+        sentence = ring.trouble(found)
+        self.assertTrue(sentence.startswith("Messages to the phone fail since "))
+        self.assertIn(": Not Found", sentence)
+        self.assertNotIn(fake("123456:", "A" * 30), sentence)
+
+        def set_tries(last_try):
+            state = project.read_json(path)
+            for qid in ("q1", "q2"):
+                state["questions"][qid].update({"tries": 5, "lastTry": last_try})
+            project.write_json(path, state)
+
+        set_tries(project.now())
+        before = len(self.curls())
+        self.assertEqual(ring.ring(found, waiting, None), "nothing new")  # tried seconds ago: at most hourly
+        self.assertEqual(len(self.curls()), before)
+        future = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).isoformat()
+        set_tries(future)
+        self.assertEqual(ring.ring(found, waiting, None), "send failed")  # a time in the future counts as due
+        self.assertEqual(len(self.curls()), before + 1)
+        hours_ago = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).isoformat()
+        set_tries(hours_ago)
+        self.assertEqual(ring.ring(found, waiting, None), "send failed")  # an old try is due again
+        self.assertEqual(len(self.curls()), before + 2)
+        project.write_json(os.path.join(dry, "curl.json"), {"stdout": '{"ok": true}'})
+        set_tries(hours_ago)
+        self.assertEqual(ring.ring(found, waiting, None), "rung 1")  # one message for all still waiting
+        self.assertEqual(len(self.curls()), before + 3)
+        state = project.read_json(path)
+        self.assertNotIn("failing", state)
+        for qid in ("q1", "q2"):
+            self.assertTrue(state["questions"][qid]["done"])
+        self.assertIsNone(ring.trouble(found))
+
+    def test_old_done_entries_with_five_tries_ring_once_more(self):
+        found = project.find(self.repo())
+        self.setup_ring(found)
+        path = os.path.join(found.state_dir, "rung.json")
+        ring.ring(found, [], None)  # the first refresh makes rung.json
+        project.write_json(path, {"questions": {"q1": {"asked": T1, "done": True, "tries": 5}}, "stopped": None})
+        waiting = [{"id": "q1", "ask": "Never sent", "asked": T1}]
+        self.assertEqual(ring.ring(found, waiting, None), "rung 1")  # never sent: it rings again
+        self.assertEqual(len(self.curls()), 1)
+        state = project.read_json(path)
+        self.assertTrue(state["questions"]["q1"]["done"])
+        self.assertEqual(ring.ring(found, waiting, None), "nothing new")  # answered questions do not ring
+        self.assertEqual(len(self.curls()), 1)
+
+    def test_the_trouble_sentence_shows_on_the_page_and_in_check(self):
+        repo = self.repo()
+        found = project.find(repo)
+        token = self.setup_ring(found)
+        project.register(found, "tester")
+        store_mod.Store(found).create(settings())
+        dry = os.path.join(self.home, "dry")
+        os.makedirs(dry, exist_ok=True)
+        project.write_json(os.path.join(dry, "curl.json"),
+                           {"stdout": '{"ok": false, "description": "chat not found"}'})
+        ring.ring(found, [], None)  # the first refresh only marks
+        ring.ring(found, [{"id": "q1", "ask": "Hello there", "asked": T1}], None)  # failing lands in rung.json
+        with mock.patch.object(sync_sources, "adapters", return_value=[]):
+            sync.sync(found, "tester")  # the next refresh shows the sentence as a risk
+        with open(os.path.join(found.site_dir, "data", "risks.js"), encoding="utf-8") as handle:
+            risks_text = handle.read()
+        self.assertIn("Messages to the phone fail since", risks_text)
+        self.assertNotIn(token, risks_text)
+        code, out = self.board("check", cwd=repo)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Messages to the phone fail since", out)
+        self.assertNotIn(token, out)
+        self.assertNotIn("424242", out)

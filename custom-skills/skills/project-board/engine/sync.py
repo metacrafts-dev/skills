@@ -7,9 +7,6 @@ PROJECT_TIME, STALE_MINUTES = 90, 2
 LIMIT_SECONDS, FETCH_SECONDS = 120, 60
 _BOARD = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "board")
 
-def _when(text):
-    return sync_report.when(text)
-
 def _state(found):
     os.makedirs(found.state_dir, mode=0o700, exist_ok=True)
     try: os.chmod(found.state_dir, 0o700)
@@ -77,14 +74,12 @@ def _write_sync(found, data, from_timer, exchange=None):
 
 def _exchange(store, deadline):
     remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return "local only: out of time"
+    if remaining <= 0: return "local only: out of time"
     return store.exchange(timeout=max(0.05, remaining))
 
 def _render(found, page, record, facts, deadline):
     remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("out of time before render")
+    if remaining <= 0: raise TimeoutError("out of time before render")
     from . import render
     return render.write(found, page, record, facts, timeout=max(0.05, remaining))
 
@@ -185,6 +180,9 @@ def _round(found, by, force, deadline, from_timer):
     stopped = old_sync.get("stopped") if isinstance(old_sync.get("stopped"), dict) else None
     extra_risks = sync_report.page_risks(problems, hits, pending, quarantined, failure_text, timer_line, empty_notes,
                                          stopped=stopped, jumped_clock=bool(jumps))
+    try: from . import ring; phone = ring.trouble(found)
+    except Exception: phone = None
+    if phone: extra_risks.append({"what": phone, "why": None, "label": None, "url": None})
     if extra_risks:
         risks = page.get("risks") if isinstance(page.get("risks"), list) else []
         page["risks"] = risks + extra_risks
