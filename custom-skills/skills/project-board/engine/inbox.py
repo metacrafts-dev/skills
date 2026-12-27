@@ -5,10 +5,12 @@ import os
 import random
 import re
 import stat
+import time
 
 from . import project
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
+BAD_DAYS = 30
 
 
 class InboxError(RuntimeError):
@@ -86,8 +88,7 @@ def _read(path):
         chunks = []
         while True:
             chunk = os.read(fd, 65536)
-            if not chunk:
-                break
+            if not chunk: break
             chunks.append(chunk)
         raw = b"".join(chunks)
     except OSError:
@@ -111,10 +112,8 @@ def _bad(folder, path):
     target = os.path.join(bad, name)
     if os.path.lexists(target):
         target = os.path.join(bad, "%s-%08x" % (name, random.getrandbits(32)))
-    try:
-        os.rename(path, target)
-    except OSError:
-        pass
+    try: os.rename(path, target)
+    except OSError: pass
 
 
 def _entry(project_id, name, data):
@@ -135,10 +134,8 @@ def entries(project_id):
     if not os.path.lexists(os.path.join(project.paths()["inbox"], project_id)):
         return []
     folder = _folder(project_id)
-    try:
-        names = sorted(os.listdir(folder))
-    except FileNotFoundError:
-        return []
+    try: names = sorted(os.listdir(folder))
+    except FileNotFoundError: return []
     found = []
     for name in names:
         if not name.endswith(".json") or name.startswith("."):
@@ -183,11 +180,31 @@ def reject(entry, why=None, data=None, legacy=None):
     target = os.path.join(bad, name)
     if os.path.lexists(target):
         target = os.path.join(bad, "%s-%08x" % (name, random.getrandbits(32)))
-    refused = dict(entry)
-    refused["why"] = str(why)
+    refused = dict(entry, why=str(why))
     project.write_json(target, refused)
     forget(entry.get("project"), name)
     return target
+
+
+def prune(project_id):
+    """Refused requests older than 30 days go; nothing newer and nothing that waits is touched."""
+    project_id = _valid(project_id)
+    bad = os.path.join(_folder(project_id), "bad")
+    cutoff = time.time() - BAD_DAYS * 86400
+    try:
+        names = os.listdir(bad)
+    except (OSError, InboxError):
+        return 0
+    gone = 0
+    for name in names:
+        path = os.path.join(bad, name)
+        try:
+            if os.stat(path).st_mtime < cutoff:
+                os.unlink(path)
+                gone += 1
+        except OSError:
+            continue
+    return gone
 
 
 def quarantined(project_id):
@@ -236,10 +253,8 @@ def retry(project_id, name):
     if os.path.lexists(os.path.join(folder, target)):
         target = "%s-%08x.json" % (target[:-5], random.getrandbits(32))
     project.write_json(os.path.join(folder, target), data)
-    try:
-        os.unlink(os.path.join(bad, source))
-    except OSError:
-        return False
+    try: os.unlink(os.path.join(bad, source))
+    except OSError: return False
     return True
 
 

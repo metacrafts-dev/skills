@@ -3,6 +3,7 @@ import datetime
 import glob as globmod
 import os
 import re
+import time
 
 from .. import filecap, mdtext
 
@@ -47,16 +48,23 @@ def _iso(seconds):
     return datetime.datetime.fromtimestamp(float(seconds)).astimezone().replace(microsecond=0).isoformat()
 
 
-def _last(regex, text):
-    if not regex:
-        return None
-    found = None
-    for found in regex.finditer(text):
-        pass
-    if not found:
-        return None
-    value = found.group(1) if found.lastindex else found.group(0)
-    return value.strip() if isinstance(value, str) else value
+def _scan(text, pass_re, fail_re, commit_re):
+    """One walk over the lines with the clock in hand: the patterns have 2 s per file."""
+    started = time.monotonic()
+    ok, commit = None, None
+    for line in text.split("\n"):
+        if time.monotonic() - started > filecap.PATTERN_SECONDS:
+            raise RuntimeError(filecap.TOO_SLOW)
+        if fail_re is not None and fail_re.search(line):
+            ok = False
+        elif ok is None and pass_re is not None and pass_re.search(line):
+            ok = True
+        if commit_re is not None:
+            found = commit_re.search(line)
+            if found:
+                value = found.group(1) if found.lastindex else found.group(0)
+                commit = value.strip() if isinstance(value, str) else value
+    return ok, commit
 
 
 def _name(regex, path, repo):
@@ -108,14 +116,9 @@ def collect(project, settings, before):
         if text is None:
             continue
         text = filecap.cut_lines(text)
-        if fail_re and fail_re.search(text):
-            ok = False
-        elif pass_re and pass_re.search(text):
-            ok = True
-        else:
-            ok = None
+        ok, commit = _scan(text, pass_re, fail_re, commit_re)
         runs.append({"name": _name(name_re, path, project.repo or ""), "at": _iso(mtime), "ok": ok,
-                     "commit": _last(commit_re, text), "path": path, "_mtime": mtime})
+                     "commit": commit, "path": path, "_mtime": mtime})
     runs.sort(key=lambda row: (row["_mtime"], row["path"]), reverse=True)
     out = [{key: value for key, value in row.items() if key != "_mtime"} for row in runs[:LIMIT]]
     return {"runs": out}

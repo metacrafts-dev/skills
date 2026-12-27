@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
 """Entry point of the project board skill."""
-import importlib
-import importlib.util
-import json
-import os
-import re
-import sys
+import importlib, importlib.util, json, os, re, sys
 
 def _read_version(root):
     for rel in ("engine/__init__.py", "engine/VERSION", "VERSION"):
-        path = os.path.join(root, rel)
         try:
-            with open(path, "r", encoding="utf-8") as handle:
+            with open(os.path.join(root, rel), "r", encoding="utf-8") as handle:
                 text = handle.read()
         except OSError:
             continue
@@ -56,17 +50,15 @@ def _verify_root(root):
                 actual[rel] = "link:" + os.readlink(path)
                 continue
             if not os.path.isfile(path): continue
-            digest = hashlib.sha256()
             try:
+                digest = hashlib.sha256()
                 with open(path, "rb") as handle:
                     for chunk in iter(lambda: handle.read(65536), b""):
                         digest.update(chunk)
+                actual[rel] = digest.hexdigest()
             except OSError:
                 return False
-            actual[rel] = digest.hexdigest()
-    if set(actual) != set(files):
-        return False
-    return all(actual[rel] == expected for rel, expected in files.items())
+    return set(actual) == set(files) and all(actual[rel] == expected for rel, expected in files.items())
 
 def _exec_board(root):
     env = dict(os.environ, PROJECT_BOARD_HANDOFF="1")
@@ -78,17 +70,13 @@ def _check_self(skill_dir):
     """An installed copy must match its files.json; otherwise run a previous good copy or the source tree."""
     manifest = os.path.isfile(os.path.join(skill_dir, "files.json"))
     installed = os.path.basename(os.path.dirname(os.path.realpath(skill_dir))) == "engine"
-    if not manifest and not installed:
+    if (not manifest and not installed) or _verify_root(skill_dir):
         return
-    if _verify_root(skill_dir):
-        return
-    home = _home_dir()
-    parent = os.path.join(home, "engine")
+    home, parent = _home_dir(), os.path.join(_home_dir(), "engine")
     parent_real = os.path.realpath(parent)
     candidates = []
     try:
-        names = [name for name in os.listdir(parent)
-                 if os.path.isdir(os.path.join(parent, name)) and not name.startswith(".")]
+        names = [name for name in os.listdir(parent) if os.path.isdir(os.path.join(parent, name)) and not name.startswith(".")]
         candidates += [os.path.join(parent, name) for name in sorted(names, key=lambda item: (_vtuple(item), item), reverse=True)]
     except OSError:
         pass
@@ -124,8 +112,7 @@ def _root(path, home, config):
     return None
 
 def _handover(skill_dir):
-    if os.environ.get("PROJECT_BOARD_HANDOFF"):
-        return
+    if os.environ.get("PROJECT_BOARD_HANDOFF"): return
     home = _home_dir()
     config = os.path.join(home, "engine.json")
     try:
@@ -139,16 +126,12 @@ def _handover(skill_dir):
     if not isinstance(path, str) or not path.strip():
         return
     target = _root(path, home, config)
-    if not target or os.path.realpath(target) == os.path.realpath(skill_dir):
+    if not target or os.path.realpath(target) == os.path.realpath(skill_dir) or not _verify_root(target):
         return
-    if not _verify_root(target):
-        return
-    ours = _read_version(skill_dir)
-    theirs = _read_version(target)
+    ours, theirs = _read_version(skill_dir), _read_version(target)
     if not ours or not theirs or _vtuple(theirs) <= _vtuple(ours):
         return
-    env = os.environ.copy()
-    env["PROJECT_BOARD_HANDOFF"] = "1"
+    env = dict(os.environ, PROJECT_BOARD_HANDOFF="1")
     target_board = os.path.join(target, "board")
     if os.path.isfile(target_board):
         os.execve(sys.executable, [sys.executable, target_board] + sys.argv[1:], env)
@@ -167,11 +150,9 @@ def _run_allow(rest):
         elif len(rest) == 1 and not rest[0].startswith("-"):
             lines = project.allow(found, rest[0])
         else:
-            print("Usage: board allow <folder pattern> | board allow --push")
-            return 2
+            print("Usage: board allow <folder pattern> | board allow --push"); return 2
     except Exception as exc:
-        print("Refused: %s" % exc)
-        return 1
+        print("Refused: %s" % exc); return 1
     for line in lines or []: print(line)
     return 0
 
@@ -179,12 +160,9 @@ def _pdeathsig():
     """Ask Linux to kill this adapter when its parent (the refresh) dies; ignore when not offered."""
     try:
         import ctypes, signal as sig
-        if not sys.platform.startswith("linux"):
-            return
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.prctl(1, int(sig.SIGKILL), 0, 0, 0)
-    except Exception:
-        pass
+        if not sys.platform.startswith("linux"): return
+        ctypes.CDLL(None, use_errno=True).prctl(1, int(sig.SIGKILL), 0, 0, 0)
+    except Exception: pass
 
 def _adapter_allowed(root, name, module_path):
     path = os.path.join(root, "files.json")
@@ -213,28 +191,22 @@ def _adapter(rest):
         print("Usage: board _adapter <name>", file=sys.stderr)
         return 2
     name = rest[0]
-    try:
-        raw = sys.stdin.read() if sys.stdin is not None else ""
-    except Exception:
-        raw = ""
+    try: raw = sys.stdin.read() if sys.stdin is not None else ""
+    except Exception: raw = ""
     try:
         settings = json.loads(raw) if raw.strip() else {}
     except ValueError:
-        print(json.dumps({"error": "settings must be JSON"}))
-        return 0
+        print(json.dumps({"error": "settings must be JSON"})); return 0
     if not isinstance(settings, dict): settings = {}
     protocol = settings.pop("_adapter_protocol", None)
-    before = settings.pop("_before", None)
-    detect_flag = settings.pop("_detect", True)
+    before, detect_flag = settings.pop("_before", None), settings.pop("_detect", True)
     module_path = settings.pop("_module_path", None)
     if not _adapter_allowed(skill_dir, name, module_path):
-        print(json.dumps({"error": "adapter is not in files.json"}))
-        return 0
+        print(json.dumps({"error": "adapter is not in files.json"})); return 0
     from engine import project
     found = project.find(os.getcwd())
     if found is None:
-        print(json.dumps({"error": "This folder is in no git repository."}))
-        return 0
+        print(json.dumps({"error": "This folder is in no git repository."})); return 0
     try:
         if module_path:
             import engine.adapters  # noqa: F401  (the package for relative imports)
@@ -245,23 +217,19 @@ def _adapter(rest):
         else:
             mod = importlib.import_module("engine.adapters." + name.replace("-", "_"))
     except Exception as exc:
-        print(json.dumps({"error": str(exc) or exc.__class__.__name__}))
-        return 0
+        print(json.dumps({"error": str(exc) or exc.__class__.__name__})); return 0
     try:
         if detect_flag and not bool(mod.detect(found, settings)):
             result = {"active": False}
         else:
             facts = mod.collect(found, settings, before)
-            if not isinstance(facts, dict):
-                raise ValueError("facts must be a dict")
+            if not isinstance(facts, dict): raise ValueError("facts must be a dict")
             result = {"active": True, "facts": facts}
     except BaseException as exc:
-        print(json.dumps({"error": str(exc) or exc.__class__.__name__}))
-        return 0
-    if protocol:
-        print(json.dumps(result, ensure_ascii=False))
-    else:
-        print(json.dumps(result["facts"] if result.get("active") else result, ensure_ascii=False))
+        print(json.dumps({"error": str(exc) or exc.__class__.__name__})); return 0
+    if not protocol:
+        result = result["facts"] if result.get("active") else result
+    print(json.dumps(result, ensure_ascii=False))
     return 0
 
 def _maybe_refresh(argv):
@@ -270,13 +238,42 @@ def _maybe_refresh(argv):
     try:
         from engine import project, sync
         found = project.find(os.getcwd())
-        if found is None:
-            return
-        if not os.path.isfile(os.path.join(found.home, "projects", found.id + ".json")):
+        if found is None or not os.path.isfile(os.path.join(found.home, "projects", found.id + ".json")):
             return
         sync.stale_refresh(found)
     except Exception:
         pass
+
+def _limit_stop():
+    """What the 2-minute limit does when it fires: sync.json says so, then this process group ends."""
+    try:
+        from engine import project, sync_report
+        found = project.find(os.getcwd())
+        if found is not None: sync_report.mark_stopped(found)
+    except Exception: pass
+    try:
+        import signal
+        if os.getpgrp() == os.getpid():  # a refresh of one project leads its own group
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+        else:
+            os.kill(os.getpid(), signal.SIGKILL)
+    except Exception: pass
+
+def _sync_watchdog(seconds=120.0):
+    """A refresh started by a save kills its own process group after the limit; sync_all kills from outside."""
+    try:
+        import threading
+        clock = threading.Timer(seconds, _limit_stop)
+        clock.daemon = True
+        clock.start()
+    except Exception: pass
+
+def _sync_all():
+    """`board sync --all`: one line per problem; exit 1 when a project failed, was killed or could not push."""
+    from engine import sync, sync_report
+    problems = sync_report.all_lines(sync.sync_all())
+    for line in problems: print(line)
+    return 1 if problems else 0
 
 skill_dir = os.path.dirname(os.path.realpath(__file__))
 _check_self(skill_dir)
@@ -290,6 +287,10 @@ if __name__ == "__main__":
         sys.exit(_run_allow(argv[1:]))
     if argv and argv[0] == "_adapter":
         sys.exit(_adapter(argv[1:]))
+    if argv and argv[0] == "sync" and "--all" in argv[1:]:
+        sys.exit(_sync_all())
+    if argv and argv[0] == "sync":
+        _sync_watchdog()
     code = cli.main()
     _maybe_refresh(argv)
     if code == 0 and argv and argv[0] == "sync" and "--all" not in argv:

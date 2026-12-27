@@ -3,6 +3,11 @@
 import re
 from datetime import datetime, timezone
 
+try:
+    from engine import clock
+except ImportError:  # the engine started from inside its own folder
+    import clock
+
 TICKET = re.compile(r"^#?(\d+)$")
 OLD = datetime.min.replace(tzinfo=timezone.utc)
 
@@ -30,12 +35,13 @@ def newest_first(rows, key="at"):
     return sorted(rows, key=lambda row: -(when(row.get(key)) or OLD).timestamp())
 
 def age(text, now):
-    """Minutes since a time; None when the time or now is unknown."""
-    moment = when(text)
-    return (now - moment).total_seconds() / 60 if moment and now else None
+    """Minutes since a time through clock.age; None when the time or now is unknown; the future is very old."""
+    if when(text) is None or now is None:
+        return None
+    return clock.age(text, now) / 60
 
 def fresh(text, now, minutes):
-    """Is this time within the last minutes, or still to come? A time nobody knows is not."""
+    """Is this time within the last minutes? A time in the future or an unknown one is not."""
     minutes_ago = age(text, now)
     return minutes_ago is not None and minutes_ago <= minutes
 

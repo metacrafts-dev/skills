@@ -1,7 +1,7 @@
 """Fetching, merging and pushing the record (guides/design.md, section 5)."""
 import os
 
-from . import project
+from . import project, sync_guard
 from .store import REMOTE_REF
 from .store_merge_changes import merge_changes, union, values
 from .store_refs import NAMES
@@ -22,6 +22,11 @@ def remote_url(store, remote):
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip().splitlines()[0]
     return None
+
+
+def push_target(store):
+    """(address, why): THE push address of this project, the one the guard and the hash use."""
+    return sync_guard.push_address(store.project)
 
 
 def tip_settings(store, ref):
@@ -67,7 +72,7 @@ def fetch_record(store, remote, names):
     """(branch, commit) of the record on the remote, (None, None) when it has none, or a problem text."""
     for name in names:
         spec = "+refs/heads/%s:%s" % (name, REMOTE_REF)
-        args = ["fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", remote, spec]
+        args = ["fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--refmap=", remote, spec]
         try:
             result = store._git(args, timeout=60)
         except project.GitError as exc:
@@ -160,9 +165,9 @@ def _exchange(store):
     if store.out_of_time():
         return "local only: out of time"
     remote = first_remote(store)
-    url = remote_url(store, remote) if remote else None
+    url, why = push_target(store)
     if not url:
-        return "local only: there is no remote"
+        return "local only: " + (why or "there is no remote")
     why = None
     for _ in range(10):
         if store.out_of_time():

@@ -8,6 +8,8 @@ from . import project as _project, safe
 MAX_PATTERN = 300
 LINE_CUT = 2000
 TAIL = 256 * 1024
+PATTERN_SECONDS = 2.0
+TOO_SLOW = "the pattern is too slow"
 _DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _FILE = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 _BOUND = {}

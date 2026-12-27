@@ -6,7 +6,7 @@ from unittest import mock
 
 from tests.base import BoardTest
 
-from engine import project
+from engine import fetching, project
 from engine.adapters import git as git_adapter
 
 
@@ -44,6 +44,7 @@ class GitAdapterTest(BoardTest):
         _commit(self, repo, "l.txt", "local only")
         self._git(repo, "checkout", "-q", "main")
         self.assertTrue(git_adapter.detect(found, {}))
+        self.assertTrue(fetching.run(found, {}, 60)["ok"])
         facts = git_adapter.collect(found, {"mainRef": "origin/main"}, None)
         self.assertEqual(facts["mainRef"], "origin/main")
         self.assertEqual(facts["mainSha"], self._git(repo, "rev-parse", "main").strip())
@@ -67,33 +68,34 @@ class GitAdapterTest(BoardTest):
         self.assertEqual(refs[1]["ref"], "refs/project-board/heads/main")
         self.assertEqual(len(project.git(found, "rev-parse", "--verify", "refs/project-board/heads/main").strip()), 40)
         self._git(remote_path, "branch", "remote-only", "main")
-        with open(git_adapter._stamp_path(found), "w", encoding="utf-8") as handle:
-            handle.write("0")
+        os.unlink(fetching.stamp_path(found))  # the five minutes of the last fetch are over
+        self.assertTrue(fetching.run(found, {}, 60)["ok"])
         facts = git_adapter.collect(found, {"mainRef": "main"}, None)
         names = {row["name"]: row for row in facts["branches"]}
         self.assertIn("remote-only", names)
         self.assertTrue(names["remote-only"]["remote"])
         self.assertEqual(names["remote-only"]["unpushed"], 0)
 
-    def test_fetch_rate_limit_and_failure_note(self):
+    def test_fetch_is_a_step_of_the_refresh_and_a_failure_marks_the_source(self):
         repo, found = self._project()
-        facts = git_adapter.collect(found, {"mainRef": "main"}, None)
-        self.assertNotIn("note", facts)
         remote_path = self._git(repo, "remote", "get-url", "origin").strip()
         self._git(remote_path, "branch", "late", "main")
-        git_adapter.collect(found, {"mainRef": "main"}, None)
-        self.assertEqual(project.git(found, "rev-parse", "--verify", "--quiet",
-                                     "refs/project-board/heads/late", check=False), "")
-        with open(git_adapter._stamp_path(found), "w", encoding="utf-8") as handle:
-            handle.write("0")
+        # the adapter does not fetch: the new branch is not read before the fetch step ran
+        facts = git_adapter.collect(found, {"mainRef": "main"}, None)
+        self.assertNotIn("note", facts)
+        self.assertNotIn("late", {row["name"] for row in facts["branches"]})
+        self.assertTrue(fetching.run(found, {}, 60)["ok"])
         facts = git_adapter.collect(found, {"mainRef": "main"}, None)
         self.assertIn("late", {row["name"] for row in facts["branches"]})
+        # a failed fetch writes fetch.json and the adapter marks the git source failed with it
         self._git(repo, "remote", "set-url", "origin", os.path.join(self.root, "missing.git"))
-        with open(git_adapter._stamp_path(found), "w", encoding="utf-8") as handle:
-            handle.write("0")
-        facts = git_adapter.collect(found, {"mainRef": "main"}, None)
-        self.assertIn("fetch failed", facts.get("note", ""))
-        self.assertTrue(facts["branches"])
+        os.unlink(fetching.stamp_path(found))  # due again, the five minutes of the first fetch are over
+        result = fetching.run(found, {}, 60)
+        self.assertFalse(result["ok"], result)
+        self.assertTrue(result["note"].startswith("Branches on the remote could not be read since "), result)
+        with self.assertRaises(RuntimeError) as caught:
+            git_adapter.collect(found, {"mainRef": "main"}, None)
+        self.assertIn("Branches on the remote could not be read since", str(caught.exception))
 
     def test_old_git_fallback_matches_ahead_behind(self):
         repo, found = self._project()

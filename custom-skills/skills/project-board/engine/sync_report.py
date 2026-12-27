@@ -1,10 +1,12 @@
-"""Reporting helpers for a refresh: changes, exchange result, timer risk, ring reason and page risks."""
-import json, os
+"""Reporting helpers for a refresh: changes, exchange result, timer risk, ring reason, the fetching answer, page risks."""
+import json, os, time
 from datetime import datetime, timedelta, timezone
-from . import project as P
+from . import clock as clockmod, project as P, sync_clean, sync_sources
 
 TIMER_MINUTES, FAILURE_RING_HOURS = 10, 2
-KEEP_IDS, CHANGE_DAYS = 500, 14
+KEEP_IDS, CHANGE_DAYS, KEEP_LINES = 500, 14, 2000
+STOP_TEXT = "The refresh was stopped after 2 minutes"
+JUMPED = "The clock of this computer jumped"
 BENIGN = ("the project is public", "push is off in board.json", "push is not true or false in board.json",
           "it is unknown whether this project is public", "there is no remote", "there is no record yet",
           "there is no remote push address")
@@ -25,6 +27,77 @@ def clock(text):
     if moment is None:
         return "--:--"
     return moment.astimezone().strftime("%H:%M")
+
+
+def jumped(then, now_text):
+    """A time more than 60 s ahead of now: the clock jumped; clock.age already counts it as very old."""
+    a, b = when(then), when(now_text)
+    if a is None or b is None:
+        return False
+    return clockmod.age(str(a), str(b)) == float("inf")
+
+
+def mark_stopped(found, why=STOP_TEXT):
+    """sync.json records that the refresh of this project hit the 2-minute limit."""
+    path = os.path.join(found.state_dir, "sync.json")
+    data = P.read_json(path, None)
+    data = dict(data) if isinstance(data, dict) else {}
+    data["stopped"] = {"at": P.now(), "why": why}
+    try: P.write_json(path, data)
+    except OSError: pass
+    return data
+
+
+def _disk_full(row):
+    return "no space left on device" in " ".join(str(row.get(key) or "") for key in ("note", "why")).lower()
+
+
+def _fetching(found, board, parts, deadline, limit=60.0):
+    """The optional fetching module runs before the adapters, inside the refresh limit, at most 60 s."""
+    try: from . import fetching
+    except Exception: return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0: return None
+    raw = board.get("adapters") if isinstance(board.get("adapters"), dict) else {}
+    raw = raw.get("fetching") if isinstance(raw.get("fetching"), dict) else {}
+    cfg = sync_sources.settings(board, raw, "fetching", parts)
+    try: result = fetching.run(found, cfg, max(0.05, min(float(limit), remaining)))
+    except Exception as exc:
+        return {"ok": False, "note": str(exc) or exc.__class__.__name__, "at": P.now()}
+    return result if isinstance(result, dict) else None
+
+
+def _merge_fetch(found, active, fetch):
+    """The fetching answer becomes one source; without the module its last word goes, a failure stays without facts."""
+    if fetch is None:
+        sync_sources.forget(found, "fetching"); return
+    ok = fetch.get("ok") is not False
+    at = fetch.get("at") if isinstance(fetch.get("at"), str) and fetch.get("at").strip() else P.now()
+    note = sync_clean.sanitize_text(str(fetch.get("note") or ""))
+    entry = {"facts": {}, "at": at, "ok": ok, "note": note}
+    sync_sources._write_source(found, "fetching", entry)
+    active["fetching"] = dict(entry, _fresh=True) if ok else {"at": at, "ok": False, "note": note}
+
+
+def all_lines(results):
+    """One line per problem of a `sync --all` round: failed, killed, could not push, disk full."""
+    lines, disk = [], False
+    for row in results or []:
+        if not isinstance(row, dict):
+            continue
+        disk = disk or _disk_full(row)
+        if row.get("ok") is not False:
+            continue
+        pid = str(row.get("id") or "?")
+        if row.get("stopped"):
+            lines.append("%s: the refresh was stopped after 2 minutes" % pid)
+        elif row.get("push") is False:
+            lines.append("%s: the board could not be sent to the remote" % pid)
+        else:
+            lines.append("%s: the refresh failed: %s" % (pid, str(row.get("note") or "unknown reason").strip()))
+    if disk:
+        lines.append("the disk is full")
+    return lines
 
 
 def exchange_result(result):
@@ -87,26 +160,23 @@ def exchange_failure(result, since):
 
 def timer_sentence(found, now_text):
     old = P.read_json(os.path.join(found.state_dir, "sync.json"), None)
-    now = when(now_text) or datetime.now(timezone.utc)
     last = old.get("lastTimer") if isinstance(old, dict) else None
     moment = when(last)
     if moment is not None:
-        if (now - moment).total_seconds() > TIMER_MINUTES * 60:
+        if clockmod.age(last, now_text) > TIMER_MINUTES * 60:
             return "The timer has not run since %s." % clock(last)
         return None
     record = P.read_json(os.path.join(found.home, "projects", found.id + ".json"), None)
     added = record.get("addedAt") if isinstance(record, dict) else None
-    moment = when(added)
-    if moment is not None and (now - moment).total_seconds() > TIMER_MINUTES * 60:
+    if added is not None and clockmod.age(added, now_text) > TIMER_MINUTES * 60:
         return "The timer has not run since %s." % clock(added)
     return None
 
 
 def ring_stopped(result, since, timer_stopped, now_text):
     failed, why = exchange_result(result)
-    now = when(now_text) or datetime.now(timezone.utc)
     moment = when(since)
-    if failed and moment is not None and (now - moment).total_seconds() >= FAILURE_RING_HOURS * 3600:
+    if failed and moment is not None and clockmod.age(since, now_text) >= FAILURE_RING_HOURS * 3600:
         return exchange_failure(result, since)
     return timer_stopped
 
@@ -115,13 +185,14 @@ def changes_path(found): return os.path.join(found.state_dir, "changes.jsonl")
 
 
 def append_changes(found, changes, now_text):
-    """Keep the recent changes (14 days) and the newest 500 ids across refreshes."""
+    """Keep the recent changes (14 days) and the newest 2000 lines and 500 ids across refreshes."""
     path, entries, raw = changes_path(found), [], b""
     try:
         with open(path, "rb") as handle: raw = handle.read()
     except OSError: pass
     text = raw.decode("utf-8", "replace")
-    for line in text.splitlines():
+    lines = [line for line in text.splitlines() if line.strip()]
+    for line in lines:
         try: value = json.loads(line)
         except ValueError: continue
         if isinstance(value, dict): entries.append(value)
@@ -133,11 +204,25 @@ def append_changes(found, changes, now_text):
         if ident not in (None, "") and str(ident) in seen: continue
         if ident not in (None, ""): seen.add(str(ident))
         added.append(item)
-    if added:
+    if added or len(lines) > KEEP_LINES:
         os.makedirs(found.state_dir, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as handle:
-            if text and not text.endswith("\n"): handle.write("\n")
-            for item in added: handle.write(json.dumps(item, sort_keys=True, ensure_ascii=False) + "\n")
+        if added:
+            lines = lines + [json.dumps(item, sort_keys=True, ensure_ascii=False) for item in added]
+        if len(lines) > KEEP_LINES:  # the file keeps the newest lines and is rewritten by rename
+            lines = lines[-KEEP_LINES:]
+            tmp = path + ".new-%d" % os.getpid()
+            try:
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    for line in lines: handle.write(line + "\n")
+                os.replace(tmp, path)
+            except BaseException:
+                try: os.unlink(tmp)
+                except OSError: pass
+                raise
+        else:
+            with open(path, "a", encoding="utf-8") as handle:
+                if text and not text.endswith("\n"): handle.write("\n")
+                for item in added: handle.write(json.dumps(item, sort_keys=True, ensure_ascii=False) + "\n")
     cutoff = (when(now_text) or datetime.now(timezone.utc)) - timedelta(days=CHANGE_DAYS)
     recent = [(moment, item) for item in entries + added for moment in [when(item.get("at"))] if moment and moment >= cutoff]
     recent.sort(key=lambda pair: pair[0], reverse=True)
@@ -165,7 +250,7 @@ def command_exit(cwd=None):
     return 0
 
 
-def page_risks(problems, hits, pending, quarantined, failure, timer_line, notes):
+def page_risks(problems, hits, pending, quarantined, failure, timer_line, notes, stopped=None, jumped_clock=False):
     out = []
     if pending:
         out.append({"what": "%d saved %s wait to be filed" % (pending, "item" if pending == 1 else "items"),
@@ -183,6 +268,10 @@ def page_risks(problems, hits, pending, quarantined, failure, timer_line, notes)
         out.append({"what": failure, "why": None, "label": None, "url": None})
     if timer_line:
         out.append({"what": timer_line, "why": None, "label": None, "url": None})
+    if isinstance(stopped, dict) and str(stopped.get("why") or "").strip():
+        out.append({"what": str(stopped["why"]).strip(), "why": None, "label": None, "url": None})
+    if jumped_clock:
+        out.append({"what": JUMPED, "why": None, "label": None, "url": None})
     for note in notes or []:
         if isinstance(note, str) and note.strip():
             out.append({"what": "Nothing found with these settings", "why": note, "label": None, "url": None})

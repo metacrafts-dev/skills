@@ -1,9 +1,9 @@
 """Push destination guard, visibility, roots and push permission (guides/design.md, sections 2 and 7)."""
 import hashlib, os
-from datetime import datetime, timezone
-from . import project as P
+from . import clock, project as P
 
 VISIBILITY_MINUTES = 30
+MANY_ADDRESSES = "the remote has more than one push address"
 
 
 def push_remote(project):
@@ -13,13 +13,24 @@ def push_remote(project):
     return "origin" if "origin" in names else sorted(names)[0]
 
 
-def push_url(project):
-    """The address git would really push to: git remote get-url --push, never the written url only."""
+def push_address(project):
+    """(address, why): THE push address, the one line of `git remote get-url --push --all`;
+    (None, reason) when there is none, more than one, or it cannot be read."""
     remote = push_remote(project)
     if not remote:
-        return None
-    lines = P.git(project, "remote", "get-url", "--push", remote, check=False).strip().splitlines()
-    return lines[0].strip() if lines and lines[0].strip() else None
+        return None, "there is no remote"
+    lines = P.git(project, "remote", "get-url", "--push", "--all", remote, check=False).strip().splitlines()
+    urls = [line.strip() for line in lines if line.strip()]
+    if not urls:
+        return None, "there is no remote push address"
+    if len(urls) > 1:
+        return None, MANY_ADDRESSES
+    return urls[0], ""
+
+
+def push_url(project):
+    """The address git would really push to, or None when there is not exactly one."""
+    return push_address(project)[0]
 
 
 def address_hash(project):
@@ -27,14 +38,9 @@ def address_hash(project):
     return hashlib.sha256(url.encode("utf-8")).hexdigest() if url else None
 
 
-def _when(text):
-    if not isinstance(text, str) or not text.strip():
-        return None
-    try:
-        moment = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+def _stale(text):
+    """Visibility older than the window, unreadable, or from a clock that jumped: ask again."""
+    return clock.age(text, P.now()) > VISIBILITY_MINUTES * 60
 
 
 def _record_path(project):
@@ -104,10 +110,7 @@ def refresh_visibility(project, facts=None):
         if moved:
             _forget(project, "github")
         if record.get("public") is False and record.get("publicFor") == current:
-            moment = _when(record.get("visibilityAt"))
-            now = datetime.now(timezone.utc)
-            stale = moment is None or (now - moment).total_seconds() > VISIBILITY_MINUTES * 60
-            if stale:
+            if _stale(record.get("visibilityAt")):
                 ok, result, why = ask_github(project)
                 if ok and isinstance(result, dict) and isinstance(result.get("private"), bool):
                     record["public"] = not result["private"]
@@ -153,10 +156,13 @@ def ask_github(project):
 
 
 def may_push(project):
-    """(True, "") only for a private address checked within 30 minutes, or an allowance naming its hash."""
+    """(True, "") only for exactly one address: private and checked within 30 minutes, or an allowance naming its hash."""
+    address, why = push_address(project)
+    if address is None:
+        return False, why or "there is no remote push address"
+    current = hashlib.sha256(address.encode("utf-8")).hexdigest()
     record = _record(project)
     public = record.get("public")
-    current = address_hash(project)
     if public is True:
         return False, "the project is public"
     entry = {}
@@ -165,18 +171,14 @@ def may_push(project):
         entry = access._allow_entry(project.id)
     except Exception:
         pass
-    if current is not None and entry.get("push") == current:
+    if entry.get("push") == current:
         return True, ""
-    if current is None:
-        return False, "there is no remote push address"
     if public is not False or record.get("publicFor") != current:
         return False, "it is unknown whether this project is public"
-    moment = _when(record.get("visibilityAt"))
-    now = datetime.now(timezone.utc)
-    if moment is None or (now - moment).total_seconds() > VISIBILITY_MINUTES * 60:
-        why = record.get("visibilityError")
-        if isinstance(why, str) and why.strip():
-            return False, "the visibility could not be asked again: %s" % why
+    if _stale(record.get("visibilityAt")):
+        error = record.get("visibilityError")
+        if isinstance(error, str) and error.strip():
+            return False, "the visibility could not be asked again: %s" % error
         return False, "the visibility was not checked in the last 30 minutes and could not be asked again"
     return True, ""
 

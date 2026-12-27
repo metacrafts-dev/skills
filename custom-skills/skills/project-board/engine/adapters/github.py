@@ -13,14 +13,9 @@ _OPEN_PRS = ("openPrs", "openPullRequests", "openPRs", "open_pull_requests")
 _MERGED_PRS = ("mergedPrs", "mergedPullRequests", "mergedPRs", "merged", "merged_pull_requests")
 
 def _remote(project):
-    """Owner and name of the GitHub repository the remote points at; None when it points somewhere else."""
-    names = pj.git(project, "remote", check=False).split()
-    if not names: return None
-    remote = "origin" if "origin" in names else names[0]
-    # the address as it is written down: `git remote get-url` would give the one it is rewritten to
-    lines = pj.git(project, "config", "--get", "remote.%s.url" % remote, check=False).strip().splitlines()
-    if not lines: return None
-    url = lines[0].strip()
+    """Owner and name of the GitHub repository at THE push address; None when there is none or it points elsewhere."""
+    url = pj.push_url(project)
+    if not url: return None
     if "://" in url:
         parts = urllib.parse.urlsplit(url); host, path = (parts.hostname or "").lower(), parts.path.lstrip("/")
     elif ":" in url:

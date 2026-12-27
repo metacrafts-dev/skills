@@ -10,6 +10,7 @@ AUTHOR = "project-board"
 EMAIL = "project-board@localhost"
 ZERO = "0" * 40
 OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+MAX_BLOB = 256 * 1024
 
 
 def dump(value):
@@ -21,9 +22,28 @@ def load(raw):
         return None
     try:
         value = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError, MemoryError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _sizes(store, oids):
+    """{object id: size} from cat-file --batch-check; the contents are not asked for here."""
+    text = "".join(oid + "\n" for oid in oids)
+    out = store._ok(["cat-file", "--batch-check"], input=text.encode("ascii"), binary=True)
+    found = {}
+    for line in out.split(b"\n"):
+        parts = line.decode("ascii", "replace").split()
+        if len(parts) == 3 and OID.fullmatch(parts[0]) and parts[2].isdigit():
+            found[parts[0]] = int(parts[2])
+    return found
+
+
+def _note_large(store, paths):
+    noted = getattr(store, "too_large", None)
+    if noted is None:
+        noted = store.too_large = set()
+    noted.update(paths)
 
 
 def ls_tree(store, commit):
@@ -39,15 +59,26 @@ def ls_tree(store, commit):
 
 
 def cat(store, spec, paths):
-    """{path: bytes} for the paths that exist in the tree of spec; git is asked by object id, never by path."""
+    """{path: bytes} for the paths that exist in the tree of spec; git is asked by object id, never by path.
+    Blobs over MAX_BLOB are never read; their paths are noted on store.too_large."""
     tree = ls_tree(store, spec)
     wanted = [(path, tree[path]) for path in paths if path in tree]
     if not wanted:
         return {}
-    text = "".join(oid + "\n" for _path, oid in wanted)
+    measured = _sizes(store, sorted({oid for _path, oid in wanted}))
+    absent = sorted({oid for _path, oid in wanted if oid not in measured})
+    if absent:
+        raise project.GitError("cat-file gave no size for %s" % absent[0])
+    small = [(path, oid) for path, oid in wanted if measured[oid] <= MAX_BLOB]
+    big = sorted({path for path, oid in wanted if measured[oid] > MAX_BLOB})
+    if big:
+        _note_large(store, big)
+    if not small:
+        return {}
+    text = "".join(oid + "\n" for _path, oid in small)
     data = store._ok(["cat-file", "--batch"], input=text.encode("ascii"), binary=True)
     out, pos = {}, 0
-    for path, oid in wanted:
+    for path, oid in small:
         end = data.find(b"\n", pos)
         if end < 0:
             raise project.GitError("cat-file stopped early at %s" % oid)

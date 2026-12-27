@@ -103,6 +103,8 @@ def _service(bin_dir):
         "Nice=15\n"
         "IOSchedulingClass=idle\n"
         "TimeoutStartSec=10min\n"
+        "MemoryMax=1G\n"
+        "TasksMax=64\n"
         "Environment=%s %s\n"
         "ExecStart=%s%s\n" % (VERSION, _quote("HOME=" + home), _quote("PATH=" + _fixed_path(bin_dir)), _quote(board), SUFFIX)
     )
@@ -143,7 +145,7 @@ def _timer():
         "Unit=%s\n"
         "\n"
         "[Install]\n"
-        "WantedBy=timers.target\n" % TIMER
+        "WantedBy=timers.target\n" % SERVICE
     )
 
 

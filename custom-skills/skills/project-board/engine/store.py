@@ -4,6 +4,7 @@ import random
 import re
 import subprocess
 import time
+from datetime import datetime
 
 from . import project
 from . import store_refs as refs
@@ -12,10 +13,35 @@ from .store_refs import NAMES, REMOTE_REF
 from .store_tree import AUTHOR, EMAIL, ZERO, dump, load
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+LOCKED = re.compile(r"Unable to create '(.+)': File exists")
+LOCK_WAIT = 5.0
 
 
 class Blocked(project.GitError):
     """The record branch must not be written now; the message says why."""
+
+
+class Locked(project.GitError):
+    """update-ref failed because a lock file is in the way; the message says which one and since when."""
+
+
+def lock_message(path, since):
+    return "The record is locked by %s (since %s). If no git command runs, remove it." % (path, since)
+
+
+def _lock_of(stderr):
+    """The lock file a failed update-ref named, with the time it was made; None when it failed for another reason."""
+    if not isinstance(stderr, str):
+        stderr = (stderr or b"").decode("utf-8", "replace") if isinstance(stderr, bytes) else ""
+    found = LOCKED.search(stderr or "")
+    if not found or not found.group(1).endswith(".lock"):
+        return None
+    path = found.group(1)
+    try:
+        moment = datetime.fromtimestamp(os.stat(path).st_mtime).astimezone().replace(microsecond=0)
+    except OSError:
+        moment = datetime.now().astimezone()
+    return path, moment.isoformat(timespec="seconds")
 
 
 class _Reader:
@@ -42,8 +68,7 @@ def record_path(path):
 def _env(extra=None):
     """Nothing inherited may point git somewhere else, and git must not take optional locks."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env["GIT_OPTIONAL_LOCKS"] = "0"
-    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_OPTIONAL_LOCKS"] = env["GIT_TERMINAL_PROMPT"] = "0"
     if extra:
         env.update({str(key): str(value) for key, value in extra.items()})
     return env
@@ -51,13 +76,9 @@ def _env(extra=None):
 
 class Store:
     def __init__(self, found):
-        self.project = found
-        self._name = None
-        self._remote = None
-        self._fetched = None
+        self.project, self.blocked, self._deadline = found, None, None
+        self._name = self._remote = self._fetched = None
         self._records = {}
-        self.blocked = None
-        self._deadline = None
 
     def _cwd(self):
         mine = self.project
@@ -93,9 +114,7 @@ class Store:
         result = self._git(args, **kwargs)
         if result.returncode != 0:
             stderr = result.stderr
-            if isinstance(stderr, bytes):
-                stderr = stderr.decode("utf-8", "replace")
-            raise project.GitError(stderr, result.returncode)
+            raise project.GitError(stderr.decode("utf-8", "replace") if isinstance(stderr, bytes) else stderr, result.returncode)
         return result.stdout if isinstance(result.stdout, bytes) else result.stdout.rstrip("\n")
 
     def _rev_parse(self, ref):
@@ -115,14 +134,12 @@ class Store:
     def _ours(self, ref):
         sha = self._rev_parse(ref)
         return bool(sha and self._is_record(sha))
-
     def _locate(self):
         if self._name is None:
             self._name, self._remote = refs.find(self)
         return self._name, self._remote
 
-    def _write_name(self):
-        return refs.write_name(self)
+    def _write_name(self): return refs.write_name(self)
 
     def branch(self):
         """The local branch of the record, or the one it will be adopted on; None when there is no record."""
@@ -131,8 +148,7 @@ class Store:
             return local
         return self._write_name() if self.head() else None
 
-    def new_name(self):
-        return self._write_name()
+    def new_name(self): return self._write_name()
 
     def head(self):
         """The commit of the record: our local branch, else the record of the remote."""
@@ -147,15 +163,9 @@ class Store:
                 return sha
         return None
 
-    def _ls_tree(self, commit):
-        return tree.ls_tree(self, commit)
-
-    def _cat(self, spec, paths):
-        return tree.cat(self, spec, paths)
-
-    def _snapshot(self, commit):
-        return tree.snapshot(self, commit)
-
+    def _ls_tree(self, commit): return tree.ls_tree(self, commit)
+    def _cat(self, spec, paths): return tree.cat(self, spec, paths)
+    def _snapshot(self, commit): return tree.snapshot(self, commit)
     def read(self, path):
         commit = self.head()
         return load(self._cat(commit, [path]).get(path)) if commit else None
@@ -168,18 +178,15 @@ class Store:
         commit = self.head()
         if not commit:
             return []
-        out = self._ok(["log", "--format=%cI%x00%s", "-n", int(limit), commit])
         rows = []
-        for line in out.splitlines():
+        for line in self._ok(["log", "--format=%cI%x00%s", "-n", int(limit), commit]).splitlines():
             at, _, subject = line.partition("\0")
             rows.append({"at": at, "subject": subject})
         return rows
 
     def at(self, time):
         commit = self.head()
-        if not commit:
-            return None
-        return self._ok(["rev-list", "-1", "--before=%s" % time, commit]).strip() or None
+        return None if not commit else self._ok(["rev-list", "-1", "--before=%s" % time, commit]).strip() or None
 
     def committed_at(self, path):
         """When the newest commit that touched one path of the record was written; None when there is none."""
@@ -187,10 +194,9 @@ class Store:
         if not commit:
             return None
         try:
-            out = self._ok(["log", "-1", "--format=%cI", commit, "--", record_path(path)])
+            return self._ok(["log", "-1", "--format=%cI", commit, "--", record_path(path)]).strip() or None
         except project.GitError:
             return None
-        return out.strip() or None
 
     def filed(self, entry_id):
         """Was this request filed? Only requests.json of the record says so; a commit message is no proof."""
@@ -211,15 +217,18 @@ class Store:
         return tree.commit(self, tree_id, parents, message, trailers)
 
     def _update_ref(self, ref, new, old):
+        """(done, lock): lock names the lock file in the way, with the time it was made, when update-ref hit one."""
         if ref.startswith("refs/heads/"):
             why = refs.blocked(self, ref)
             if why:
                 raise Blocked(why)
         result = self._git(["update-ref", "--no-deref", "-m", "project-board", ref, new, old or ZERO])
-        return result.returncode == 0
+        if result.returncode == 0:
+            return True, None
+        return False, _lock_of(result.stderr)
 
     def change(self, fn, message, trailers=""):
-        name = None
+        name, lock_from = None, None
         for _ in range(200):
             name = self._write_name()  # whose branch it is, looked up again on every try
             ref = "refs/heads/" + name
@@ -234,9 +243,18 @@ class Store:
                 return result
             new_tree = self._write_tree(base, changes)
             commit = self._commit(new_tree, [base] if base else [], message, trailers)
-            if self._update_ref(ref, commit, old):
-                self._name = name
-                return result
+            while True:
+                done, lock = self._update_ref(ref, commit, old)
+                if done:
+                    self._name = name
+                    return result
+                if lock is None:
+                    break  # the ref moved under us: build on the new one
+                if lock_from is None:
+                    lock_from = time.monotonic()
+                if time.monotonic() - lock_from >= LOCK_WAIT:  # waited 5 s and the lock stays
+                    raise Locked(lock_message(*lock))
+                time.sleep(0.05)
             self._name = None
             time.sleep(random.uniform(0.002, 0.03))
         raise project.GitError("the record branch %s kept moving" % name)
@@ -270,9 +288,7 @@ class Store:
         """False when the record cannot be written here; self.blocked says why a branch must not be written."""
         common = self.project.common
         self.blocked = None
-        if not common:
-            return False
-        if not (os.access(os.path.join(common, "objects"), os.W_OK | os.X_OK) and os.access(common, os.W_OK | os.X_OK)):
+        if not common or not (os.access(os.path.join(common, "objects"), os.W_OK | os.X_OK) and os.access(common, os.W_OK | os.X_OK)):
             return False
         try:
             name = self._write_name()

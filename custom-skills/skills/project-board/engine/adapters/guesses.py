@@ -1,5 +1,5 @@
 """Guesses adapter: question-like lines in configured files."""
-import datetime, os, re
+import datetime, os, re, time
 from .. import filecap, mdtext, safe
 NAME, EVERY = "guesses", 300
 DEFAULT_MINUTES = 7 * 24 * 60
@@ -101,7 +101,10 @@ def _for_spec(project, settings, spec, tree_cache):
     label = spec.get("title") or spec.get("file")
     url = safe.no_login(spec.get("url"))
     found = []
+    started = time.monotonic()
     for index, line in enumerate(lines):
+        if time.monotonic() - started > filecap.PATTERN_SECONDS:
+            raise RuntimeError(filecap.TOO_SLOW)
         match = pattern.search(line)
         if not match: continue
         try:

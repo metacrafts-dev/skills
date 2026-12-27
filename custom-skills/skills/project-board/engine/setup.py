@@ -1,9 +1,27 @@
 """Set up a project: record branch, registration, link, timer and first refresh."""
-import fcntl, os, re
+import fcntl, os, re, shutil, time
 from . import VERSION, project as P, safe, setup_extra, vtuple
 
 LIMITS = {"recordBehindMinutes": 60, "questionHours": 24, "silentMinutes": 20}
 BUSY = set()  # the projects whose setup runs in this process right now
+
+
+def sweep_staging(home=None):
+    """Staging folders (.new-*) that an interrupted setup left behind go after an hour."""
+    parent = os.path.join(home or P.paths()["home"], "engine")
+    try: names = os.listdir(parent)
+    except OSError: return 0
+    cutoff = time.time() - 3600
+    gone = 0
+    for name in names:
+        path = os.path.join(parent, name)
+        try:
+            if name.startswith(".new-") and os.stat(path).st_mtime < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+                gone += 1
+        except OSError:
+            continue
+    return gone
 
 def _root():
     return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -33,10 +51,8 @@ def _sandbox(found, cwd):
     from . import inbox, timer
     inbox.put(found.id, found.repo, "setup", {"path": cwd, "repo": found.repo, "cwd": cwd}, _by())
     lines = ["made: left a setup request for the next refresh"]
-    try:
-        state = timer.state()
-    except Exception:
-        state = {}
+    try: state = timer.state()
+    except Exception: state = {}
     if not isinstance(state, dict) or not state.get("active"):
         lines.append("needs you: no timer is running; run board setup outside the sandbox")
     return lines
@@ -67,10 +83,8 @@ def _default_main(found):
         if not P.git(found, "rev-parse", "--verify", "--quiet", "refs/heads/" + name, check=False):
             continue
         count = P.git(found, "rev-list", "--count", "%s..%s" % (default, name), check=False).strip()
-        try:
-            ahead = int(count)
-        except ValueError:
-            ahead = 0
+        try: ahead = int(count)
+        except ValueError: ahead = 0
         if ahead > best_ahead:
             best, best_ahead = name, ahead
     return best
@@ -120,16 +134,13 @@ def _link(found):
                 return "already there: the board link"
     temp = os.path.join(folder, ".board-link-%d" % os.getpid())
     try:
-        if os.path.lexists(temp):
-            os.unlink(temp)
+        if os.path.lexists(temp): os.unlink(temp)
         os.symlink(source, temp)
         os.replace(temp, link)
     finally:
         if os.path.lexists(temp):
-            try:
-                os.unlink(temp)
-            except OSError:
-                pass
+            try: os.unlink(temp)
+            except OSError: pass
     return "made the board link"
 
 def _timer_line():
@@ -194,6 +205,8 @@ def run(cwd):
     found = P.find(cwd)
     if found is None:
         raise ValueError("This folder is in no git repository.")
+    try: sweep_staging()
+    except Exception: pass
     if found.id in BUSY:
         return ["already there: the board branch"]  # asked for twice in one process: the first run is still at work
     from . import store as store_mod
@@ -218,15 +231,11 @@ def run(cwd):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         BUSY.add(found.id)
-        try:
-            lines, refresh = _work(found, cwd)
-        finally:
-            BUSY.discard(found.id)
+        try: lines, refresh = _work(found, cwd)
+        finally: BUSY.discard(found.id)
     finally:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        finally:
-            os.close(fd)
+        try: fcntl.flock(fd, fcntl.LOCK_UN)
+        finally: os.close(fd)
     if refresh:
         lines = list(lines) + _first_refresh(found)
     return lines

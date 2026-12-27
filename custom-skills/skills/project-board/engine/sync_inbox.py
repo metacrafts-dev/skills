@@ -69,12 +69,9 @@ def _load(path):
 
 def _save(path, tries):
     try:
-        if tries:
-            P.write_json(path, tries)
-        elif os.path.exists(path):
-            os.unlink(path)
-    except OSError:
-        pass
+        if tries: P.write_json(path, tries)
+        elif os.path.exists(path): os.unlink(path)
+    except OSError: pass
 
 def _refusal(exc):
     return isinstance(exc, ValueError) or exc.__class__.__name__ == "UsageError"
@@ -132,6 +129,11 @@ def _setup_done(found, path):
 def apply(found, by, deadline=None):
     """File every waiting request of this project; return the reasons of the ones refused for good."""
     from . import cli
+    try:
+        from . import inbox
+        inbox.prune(found.id)  # refused requests older than 30 days go for good
+    except Exception:
+        pass
     problems = []
     tries_path = os.path.join(found.state_dir, "inbox-tries.json")
     tries = _load(tries_path)

@@ -17,6 +17,11 @@ def remote_url(project):
     return _g().push_url(project)
 
 
+def push_address(project):
+    """(address, why): the one push address, or (None, reason) — none, more than one, unreadable."""
+    return _g().push_address(project)
+
+
 def push_url(project):
     return _g().push_url(project)
 

@@ -207,8 +207,12 @@ def _write_docs(found, page, facts, markdown, site, deny, timeout, docs_fd, days
     if needs_mermaid:
         try:
             from . import fetchlib
-            fetchlib.mermaid(found)
-        except Exception: pass
+            got_mermaid = fetchlib.mermaid(found)
+        except Exception:
+            got_mermaid = False
+        if not got_mermaid:
+            risks.append(("The diagram program could not be checked",
+                          "the download failed or the file did not match its checksum", None))
     if failed:
         wanted = {doc_id + ".js" for doc_id in denied_ids if ID.match(doc_id)}
         if wanted:

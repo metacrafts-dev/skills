@@ -1,11 +1,12 @@
 """Checks that need attention, and stamps of what was looked at."""
+import datetime
 import difflib
 import json
 import os
 import re
 from . import cli_check_state as state
-from . import items, project as project_mod
-from .cli_check_state import age_minutes as _age_minutes, cut as _cut, inbox_lines, parse as _parse
+from . import clock, items, project as project_mod
+from .cli_check_state import cut as _cut, inbox_lines, parse as _parse
 def snapshot(store, prefix):
     try:
         data = store.all(prefix)
@@ -51,8 +52,7 @@ def unknown_message(store, item_id, kinds=None):
 def load_checks(project):
     """checks.json in its one shape: {"<id>": {"at", "by"}, "*": {"at", "by"}}; anything else is not a stamp."""
     data = project_mod.read_json(os.path.join(project.state_dir, "checks.json"), {})
-    if not isinstance(data, dict):
-        return {}
+    if not isinstance(data, dict): return {}
     return {key: value for key, value in data.items()
             if isinstance(key, str) and isinstance(value, dict) and isinstance(value.get("at"), str)}
 def stamp(project, ids, now, by):
@@ -64,9 +64,29 @@ def stamp(project, ids, now, by):
     project_mod.write_json(os.path.join(project.state_dir, "checks.json"), data)
 def _stamp_at(checks, item_id):
     """The newest time this id was confirmed, as written: its own stamp or the stamp of a whole check."""
-    times = [checks[key].get("at") for key in (item_id, "*") if isinstance(checks.get(key), dict)]
-    times = [text for text in times if _parse(text)]
+    times = [text for text in (checks[key].get("at") for key in (item_id, "*") if isinstance(checks.get(key), dict))
+             if _parse(text)]
     return max(times, key=_parse) if times else None
+def _minutes(text, now_dt):
+    """Minutes since a time through clock.age: a time in the future counts as very old; None without a time."""
+    if _parse(text) is None or now_dt is None:
+        return None
+    return clock.age(text, now_dt) / 60.0
+def lock_line(project, store):
+    """The message for a lock file on the record branch: check says it while no git command runs."""
+    try:
+        name = store.branch()
+        if not name:
+            return None
+        common = project_mod.git(project, "rev-parse", "--git-common-dir", check=False).strip() or ".git"
+        root = project.repo if project.repo and os.path.isdir(project.repo) else os.getcwd()
+        if not os.path.isabs(common):
+            common = os.path.join(root, common)
+        path = os.path.join(common, "refs", "heads", name + ".lock")
+        moment = datetime.datetime.fromtimestamp(os.stat(path).st_mtime).astimezone().replace(microsecond=0)
+    except Exception:
+        return None
+    return "The record is locked by %s (since %s). If no git command runs, remove it." % (path, moment.isoformat(timespec="seconds"))
 def _newest(*texts):
     times = [text for text in texts if _parse(text)]
     return max(times, key=_parse) if times else None
@@ -78,10 +98,8 @@ def _timer_lines(sync_data=None, now_dt=None):
         from . import timer
         running = timer.state()
     except Exception:
-        try:
-            active = project_mod.run("systemctl", ["is-active", "project-board.timer"]).strip() == "active"
-        except Exception:
-            active = False
+        try: active = project_mod.run("systemctl", ["is-active", "project-board.timer"]).strip() == "active"
+        except Exception: active = False
         return [] if active else ["The timer is stopped. Run: board setup"]
     if isinstance(running, dict) and not running.get("active"):
         return ["The timer is stopped. Run: board setup"]
@@ -172,13 +190,10 @@ def _row_time(row, store):
         value = row.get(key)
         if _parse(value):
             return value
-    item_id = row.get("id")
-    committed = getattr(store, "committed_at", None)
+    item_id, committed = row.get("id"), getattr(store, "committed_at", None)
     if isinstance(item_id, str) and item_id and callable(committed):
-        try:
-            value = committed("decisions/%s.json" % item_id)
-        except Exception:
-            value = None
+        try: value = committed("decisions/%s.json" % item_id)
+        except Exception: value = None
         if _parse(value):
             return value
     return None
@@ -187,7 +202,7 @@ def _can_wait(row, checks, now_dt, store):
     """A question marked later can wait: check does not nag about it for 7 days."""
     if row.get("later") is not True:
         return False
-    age = _age_minutes(_newest(_stamp_at(checks, row.get("id")), _row_time(row, store)), now_dt)
+    age = _minutes(_newest(_stamp_at(checks, row.get("id")), _row_time(row, store)), now_dt)
     return age is not None and age <= 7 * 24 * 60
 
 def _allow_lines(sources):
@@ -210,8 +225,7 @@ def _allow_lines(sources):
                           % (label[:1].upper() + label[1:], pattern)))
     return lines
 def run(project, store, now=None, by=None):
-    now = now or project_mod.now()
-    by = by or project_mod.tool()
+    now, by = now or project_mod.now(), by or project_mod.tool()
     now_dt = _parse(now)
     lines = []
     sync_data, sources = _state_facts(project)
@@ -219,11 +233,13 @@ def run(project, store, now=None, by=None):
     lines.extend(_timer_lines(sync_data, now_dt))
     if isinstance(sync_data, dict) and sync_data.get("ok") is False and sync_data.get("note"):
         lines.append(_cut("The last refresh failed: %s" % sync_data.get("note")))
+    locked = lock_line(project, store)
+    if locked:
+        lines.append(locked)
     newest = _newest_fact_time(sync_data, sources)
     if newest is None:
         lines.append("The refresh has not run yet.")
-    elif (_age_minutes(newest, now_dt) or 0) > 10:
-        lines.append("The refresh stopped: the facts are older than 10 minutes.")
+    elif (_minutes(newest, now_dt) or 0) > 10: lines.append("The refresh stopped: the facts are older than 10 minutes.")
     lines.extend(_allow_lines(sources))
     lines.extend(state.merge_lines(store, now_dt))
     decisions = [v for v in snapshot(store, "decisions/").values() if isinstance(v, dict) and v.get("id")]
@@ -251,7 +267,7 @@ def run(project, store, now=None, by=None):
     for row in waiting:
         if row["id"] in listed or _can_wait(row, checks, now_dt, store):
             continue
-        age = _age_minutes(_newest(_stamp_at(checks, row["id"]), _row_time(row, store)), now_dt)
+        age = _minutes(_newest(_stamp_at(checks, row["id"]), _row_time(row, store)), now_dt)
         if age is not None and age > hours * 60:
             shown = int(hours) if hours == int(hours) else ("%g" % hours)
             lines.append(_cut("Question %s is not confirmed for %s hours. Run: board ok %s"
@@ -278,9 +294,6 @@ def run(project, store, now=None, by=None):
         if writable:
             stamp(project, ["*"], now, by)
         else:
-            try:
-                from . import inbox
-                inbox.put(project.id, project.repo, "ok", {"id": "*", "now": now}, by)
-            except Exception:
-                stamp(project, ["*"], now, by)
+            try: from . import inbox; inbox.put(project.id, project.repo, "ok", {"id": "*", "now": now}, by)
+            except Exception: stamp(project, ["*"], now, by)
     return lines

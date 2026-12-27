@@ -1,7 +1,7 @@
 """Which sources run in a refresh, with which settings, and what they answered (guides/design.md, section 5)."""
 import importlib, importlib.util, json, os, queue, signal, subprocess, sys, threading, time
 from datetime import datetime, timezone
-from . import project as P
+from . import clock, project as P
 
 ADAPTER_TIMEOUT, MAX_WORKERS = 25, 4
 BOARD_FIELDS = ("mainRef", "readRefs", "denyPaths", "limits")
@@ -90,10 +90,9 @@ def settings(board, raw, name, parts):
     return out
 
 
-def _plan(found, board, parts, force, now_text):
-    """The adapters of this project, and those that are due."""
+def _plan(found, board, parts, force, now_text, jumps=None):
+    """The adapters of this project, and those that are due; a source time in the future counts as due."""
     cfg = board.get("adapters") if isinstance(board.get("adapters"), dict) else {}
-    now_dt = _when(now_text) or datetime.now(timezone.utc)
     entries, tasks = [], []
     for mod in adapters():
         name = _name(mod)
@@ -105,7 +104,10 @@ def _plan(found, board, parts, force, now_text):
         try: every = float(getattr(mod, "EVERY", 600))
         except (TypeError, ValueError): every = 600
         at = _when(old.get("at")) if old else None
-        due = bool(force or old is None or at is None or (now_dt - at).total_seconds() >= every)
+        age = clock.age(old.get("at"), now_text) if old else None
+        due = bool(force or old is None or at is None or age >= every)
+        if old is not None and at is not None and age == float("inf") and jumps is not None:
+            jumps.append(now_text)  # the source time lies ahead of the clock: the clock jumped
         entry = {"name": name, "mod": mod, "raw": raw, "settings": settings(board, raw, name, parts), "explicit": explicit, "old": old}
         entries.append(entry)
         if due: tasks.append(entry)
@@ -265,10 +267,10 @@ def _note_for(entry, facts):
     return sync_clean.sanitize_text(raw) if raw else ""
 
 
-def collect(found, board, parts, force, now_text, deadline):
+def collect(found, board, parts, force, now_text, deadline, jumps=None):
     """{name: {"facts", "at", "ok", "note", "for"}} for every source; a failure keeps its last good facts."""
     from . import sync_clean
-    entries, tasks = _plan(found, board, parts, force, now_text)
+    entries, tasks = _plan(found, board, parts, force, now_text, jumps)
     finished = _run_tasks(found, tasks, deadline)
     active = {}
     task_names = {task["name"] for task in tasks}

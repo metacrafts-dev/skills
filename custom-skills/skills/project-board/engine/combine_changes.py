@@ -5,9 +5,9 @@ import re
 from datetime import timedelta
 
 try:
-    from engine import combine_parts as P, safe
+    from engine import clock, combine_parts as P, safe
 except ImportError:  # the engine started from inside its own folder
-    import combine_parts as P, safe
+    import clock, combine_parts as P, safe
 
 ADAPTERS = ("git", "github", "agents", "docs", "runbook", "decisions", "lists", "testlogs", "lessons", "reports", "guesses")
 STATE_SOURCES = ("git", "github")
@@ -56,8 +56,10 @@ def state_sources(old_state, state):
     return list(STATE_SOURCES) + (["testlogs"] if "tested" in (old_state, state) else [])
 
 def later(text, than, minutes):
-    """Is this time more than minutes after another one?"""
-    return bool(P.when(text) and P.when(than) and P.when(text) - P.when(than) > timedelta(minutes=minutes))
+    """Is this time more than minutes after another one? A time in the future counts as very late."""
+    if P.when(text) is None or P.when(than) is None:
+        return False
+    return clock.age(than, text) > minutes * 60
 
 def sources_of(facts, sources, settings):
     """page-data.md `sources`: what was read, when and whether it worked; which are healthy; which fail."""
@@ -184,12 +186,22 @@ def risks(page, ctx, extra):
     run = P.latest(ctx["runs"])
     if run and run.get("ok") is False:
         out.append({"what": "The newest test run failed", "why": str(run.get("name") or "the newest run"), "label": None, "url": None})
+    jumped = False
     for branch in ctx["git_branches"]:
         minutes = P.age(branch.get("at"), ctx["now"]) or 0
+        if minutes == float("inf"):
+            jumped = True  # a branch time ahead of the clock: the clock of this computer jumped
+            continue
         if (P.whole(branch.get("unpushed")) or (branch.get("remote") is False and P.whole(branch.get("ahead")))) and minutes > SIX_HOURS:
             out.append({"what": "Branch %s has commits that are on no remote" % branch.get("name"),
                         "why": "its last commit is %d hours old" % (minutes // 60), "label": branch.get("name"),
                         "url": safe.no_login("%s/tree/%s" % (ctx["repo"], branch.get("name"))) if ctx["repo"] else None})
+    for tree in ctx["worktrees"]:
+        if (P.age(tree.get("movedAt"), ctx["now"]) or 0) == float("inf"):
+            jumped = True  # a worktree time ahead of the clock
+            break
+    if jumped:
+        out.append({"what": "The clock of this computer jumped", "why": None, "label": None, "url": None})
     out += [{"what": "A document is hidden", "why": doc.get("why"), "label": None, "url": None}
             for doc in ctx["hidden"] if doc.get("why") != "denied path"]
     if page["meta"]["recordBehind"]:

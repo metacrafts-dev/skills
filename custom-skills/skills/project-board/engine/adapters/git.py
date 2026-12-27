@@ -1,8 +1,8 @@
-"""Git facts: branches, worktrees, tags and recent activity."""
-import datetime, hashlib, os, re, subprocess, time
+"""Git facts: branches, worktrees, tags and recent activity. The fetch itself is fetching.run's step."""
+import datetime, hashlib, os, re
 from .. import project as pj, safe
 
-NAME, EVERY, FETCH_EVERY = "git", 120, 300
+NAME, EVERY = "git", 120
 _PREFIX = "refs/project-board/heads/"
 
 
@@ -34,41 +34,21 @@ def detect(project, settings):
     return bool(project.common and pj.git(project, "rev-parse", "--git-dir", check=False))
 
 
-def _stamp_path(project):
-    return os.path.join(project.state_dir, ".git-fetch-at")
+def _fetch_answer(project):
+    """{ok, note, at} that fetching.run wrote for this refresh; None when it has not run."""
+    data = pj.read_json(os.path.join(project.state_dir, "fetch.json"), None)
+    return data if isinstance(data, dict) else None
 
 
-def _fetch_due(project):
-    try:
-        with open(_stamp_path(project), "r", encoding="utf-8") as handle:
-            last = float(handle.read().strip())
-    except (OSError, ValueError):
-        return True
-    return time.time() - last >= FETCH_EVERY
-
-
-def _mark_fetch(project):
-    try:
-        os.makedirs(project.state_dir, mode=0o700, exist_ok=True)
-        with open(_stamp_path(project), "w", encoding="utf-8") as handle:
-            handle.write(str(time.time()))
-    except OSError:
-        pass
-
-
-def _fetch(project):
-    names = pj.git(project, "remote", check=False).split()
-    if not names or not _fetch_due(project):
+def _fetch_note(project):
+    """The note for the facts, and a raise marks the git source failed after a failed fetch."""
+    answer = _fetch_answer(project)
+    if answer is None:
         return None
-    remote = "origin" if "origin" in names else names[0]
-    note = None
-    try:
-        pj.git(project, "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", "--prune",
-                    remote, "+refs/heads/*:refs/project-board/heads/*", timeout=20)
-    except (pj.GitError, subprocess.TimeoutExpired, OSError) as exc:
-        note = "fetch failed: " + (_clean(exc) or "unknown error")
-    _mark_fetch(project)
-    return note
+    if answer.get("ok") is False:
+        raise RuntimeError(_clean(answer.get("note")) or "the fetch failed")
+    raw = answer.get("note")
+    return _clean(raw) if isinstance(raw, str) and raw.strip() else None
 
 
 def _ref_exists(project, ref):
@@ -234,11 +214,12 @@ from . import git_trees
 
 
 def _worktrees(project, commit_times=None):
-    return git_trees.worktrees(project, commit_times)
+    rows, notes = git_trees.worktrees_with_notes(project, commit_times)
+    return rows, notes
 
 
 def collect(project, settings, before):
-    note = _fetch(project)
+    note = _fetch_note(project)
     raw_main = _main_ref(project, settings)
     main = resolve_ref(project, raw_main)
     main_exists = _ref_exists(project, main)
@@ -251,13 +232,15 @@ def collect(project, settings, before):
     merges = _rev_count(project, "--all", "--merges", "--since=24.hours")
     unknown = any(row.get(key) is None for row in branches for key in ("unpushed", "ahead", "behind"))
     unknown = unknown or commits is None or merges is None
+    worktree_rows, worktree_notes = _worktrees(project, commit_times)
     facts = {
         "mainRef": raw_main, "mainSha": main_sha or None,
         "branches": branches,
-        "worktrees": _worktrees(project, commit_times), "tags": _tags(project),
+        "worktrees": worktree_rows, "tags": _tags(project),
         "commits24h": commits, "merges24h": merges,
     }
     notes = [item for item in (note, "some counts are not known" if unknown else None) if item]
+    notes.extend(worktree_notes)
     if notes:
         facts["note"] = "; ".join(notes)
     return facts
