@@ -12,7 +12,7 @@ from unittest import mock
 
 from tests.base import BOARD, BoardTest, SKILL_ROOT
 from tests.test_sync import CombineStub, settings
-from engine import (VERSION, access, combine, inbox, project, ring, setup, setup_extra,
+from engine import (VERSION, fetching, access, combine, inbox, project, ring, setup, setup_extra,
                     store as store_mod, sync, sync_inbox, sync_sources, timer)
 from engine.adapters import git as git_adapter, git_trees
 
@@ -243,8 +243,9 @@ class RefreshReviewTest(BoardTest):
         broken = os.path.join(self.root, "no-such-remote.git")
         self._git(repo, "remote", "set-url", "origin", broken)
         with CombineStub(), mock.patch.object(sync_sources, "adapters", return_value=[]), \
-                mock.patch.object(ring, "ring", return_value="nothing new"):
-            result = sync.sync(found, "tester")
+                mock.patch.object(ring, "ring", return_value="nothing new"), \
+                mock.patch.object(fetching, "run", return_value={"ok": True, "note": "", "at": project.now()}):
+            result = sync.sync(found, "tester")  # the branches were read, the board still cannot be sent
         state = project.read_json(os.path.join(found.state_dir, "sync.json"))
         self.assertIsInstance(state.get("exchange"), dict)
         self.assertEqual(sorted(state["exchange"]), ["at", "okAt", "result"])

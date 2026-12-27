@@ -10,7 +10,7 @@ from unittest import mock
 from tests.base import BOARD, BoardTest
 from engine import cli, project as P, setup, sync
 
-RAW = "https://github.com/owner/harbor.git"
+RAW = "git@github.com:owner/harbor.git"
 REPO_URL = "https://github.com/owner/harbor"
 FILES = {
     "README.md": "# Harbor\n\nThe harbor app takes orders and payments.\n",
@@ -65,8 +65,7 @@ class JoinedTest(BoardTest):
         repo = self.repo(name)
         self.repo_path = repo
         self.bare = os.path.join(self.root, "remotes", "%d-%s.git" % (self._repos, name))
-        self._git(repo, "config", "url.%s.insteadOf" % self.bare, RAW)
-        self._git(repo, "remote", "set-url", "origin", RAW)
+        self.to_github(repo)
         for path, text in FILES.items():
             full = os.path.join(repo, path)
             os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -78,6 +77,17 @@ class JoinedTest(BoardTest):
         self.trees = [repo, self.worktree(repo, "feat/checkout"), self.worktree(repo, "feat/payments")]
         self.gh_stub()
         return repo
+
+    def to_github(self, repo):
+        """The push address really is a GitHub one; a stand-in for ssh takes git to the bare repository.
+        (url.insteadOf would not do: `git remote get-url --push` answers with the rewritten address.)"""
+        ssh = os.path.join(self.root, "ssh-stand-in")
+        with open(ssh, "w", encoding="utf-8") as handle:
+            handle.write('#!/bin/sh\nfor last; do :; done\ncommand=${last%%%% *}\nexec git "${command#git-}" "%s"\n' % self.bare)
+        os.chmod(ssh, 0o700)
+        self._git(repo, "config", "core.sshCommand", ssh)
+        self._git(repo, "config", "ssh.variant", "simple")
+        self._git(repo, "remote", "set-url", "origin", RAW)
 
     def gh_stub(self, visibility="PRIVATE"):
         def issue(number, title, state="OPEN", reason=None, closed=None):

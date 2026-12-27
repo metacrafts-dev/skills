@@ -1,12 +1,13 @@
 """The fetch of the git source: its own step of the refresh, before the adapters, at most 60 s
-(guides/design.md, section 5). A failed or timed-out fetch marks the git source as failed and the
-next tries wait 5 minutes, 30 minutes, 2 hours, then every 6 hours, until one works. git keeps its
+(guides/design.md, section 5). A failed or timed-out fetch marks the source "remote" as failed (20 s are
+its limit while the project has no page) and the next tries wait 5 minutes, 30 minutes, 2 hours, then every 6 hours, until one works. git keeps its
 default unpack limits; no repository filter or hook runs here, and no inherited GIT_* is kept."""
 import datetime, os, shutil, signal, subprocess, time
 
 from . import clock, gitrun, project as pj
 
 FETCH_SECONDS = 60
+FIRST_FETCH_SECONDS = 20             # while there is no page: it must not wait long for a hung remote
 FETCH_EVERY = 300                    # a successful fetch is repeated after five minutes
 BACKOFF = (300, 1800, 7200, 21600)   # 5 min, 30 min, 2 h, then every 6 h
 HEADS = "refs/project-board/heads/*"
@@ -52,11 +53,13 @@ def _kept(project):
     return {key: data.get(key) for key in ("ok", "note", "at")}
 
 
-def _future(now_text, stamp):
-    """True when stamp lies ahead of now; an unreadable stamp never waits."""
-    if not isinstance(stamp, str) or clock.age(stamp, stamp) != 0.0:
+def _waiting(now_text, stamp):
+    """True while the next try lies ahead; further ahead than the longest wait means the clock jumped."""
+    try:
+        ahead = (datetime.datetime.fromisoformat(stamp) - datetime.datetime.fromisoformat(now_text)).total_seconds()
+    except (TypeError, ValueError):
         return False
-    return clock.age(now_text, stamp) > 0.0
+    return 0 < ahead <= BACKOFF[-1]
 
 
 def _stamp_text(project):
@@ -209,7 +212,7 @@ def _why(text):
 def _fail(project, state, why, now_text, before, ended):
     """One failure more: the temporary names of this fetch are swept, the source is marked failed
     and the next try waits 5 minutes, 30 minutes, 2 hours, then every 6 hours."""
-    _sweep(_cwd(project), before, ended)
+    _sweep(project.common or _cwd(project), before, ended)
     failures = int(state.get("failures") or 0) + 1
     since = state.get("since") if isinstance(state.get("since"), str) and state.get("since") else now_text
     delay = BACKOFF[min(failures - 1, len(BACKOFF) - 1)]
@@ -231,7 +234,7 @@ def run(project, settings, seconds):
     if not remote:
         return _answer(project, True, "", now)
     state = _read(state_path(project))
-    if state.get("failures") and _future(now, state.get("next")):
+    if state.get("failures") and _waiting(now, state.get("next")):
         return _answer(project, False, FAILED_TEXT % state.get("since"), state.get("at") or now)
     if not state.get("failures") and clock.age(_stamp_text(project), now) < FETCH_EVERY:
         if os.path.exists(json_path(project)):
@@ -239,10 +242,13 @@ def run(project, settings, seconds):
             return _answer(project, values.get("ok") is not False, values.get("note"),
                            values.get("at") or now, write=False)
         return _answer(project, True, "", now)
+    own = float(FETCH_SECONDS)
+    if not os.path.isfile(os.path.join(project.site_dir, "data", "meta.js")):
+        own = min(own, float(FIRST_FETCH_SECONDS))
     try:
-        limit = min(float(FETCH_SECONDS), max(0.05, float(seconds)))
+        limit = min(own, max(0.05, float(seconds)))
     except (TypeError, ValueError):
-        limit = float(FETCH_SECONDS)
+        limit = own
     before = _tmp_names(project.common or _cwd(project))
     try:
         proc = _start(project, remote, limit)
@@ -252,15 +258,16 @@ def run(project, settings, seconds):
         _out, err = proc.communicate(timeout=limit)
         code, ended = proc.returncode, time.time()
     except subprocess.TimeoutExpired:
-        _stop(proc, graceful=limit >= float(FETCH_SECONDS))
-        if limit < float(FETCH_SECONDS):
+        _stop(proc, graceful=limit >= own)
+        if limit < own:
             # out of budget, not a fetch failure: the next refresh tries again
+            _sweep(project.common or _cwd(project), before, time.time())
             if os.path.exists(json_path(project)):
                 values = _kept(project)
                 return _answer(project, values.get("ok") is not False, values.get("note"),
                                values.get("at") or now, write=False)
             return _answer(project, True, "", pj.now(), write=False)
-        return _fail(project, state, "the fetch did not finish in %s s" % FETCH_SECONDS, pj.now(), before, time.time())
+        return _fail(project, state, "the fetch did not finish in %d s" % own, pj.now(), before, time.time())
     if code == 0:
         pj.write_json(state_path(project), {"failures": 0, "since": None, "next": None, "why": None, "at": pj.now()})
         _mark(project)

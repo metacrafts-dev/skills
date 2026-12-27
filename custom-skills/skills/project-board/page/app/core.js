@@ -154,7 +154,7 @@ window.BOARD = window.BOARD || {};
   // The footer names the sources that were not read in words a person knows, and links to the risks group.
   var SOURCE_NAMES = { git: 'branches', github: 'GitHub', agents: 'agents', testlogs: 'test logs',
     guesses: 'questions in files', lists: 'checklists', reports: 'review reports', lessons: 'lessons',
-    decisions: 'decisions', docs: 'documents', runbook: 'commands' };
+    decisions: 'decisions', docs: 'documents', runbook: 'commands', remote: 'branches on the remote' };
   B.sourceName = function (name) {
     var key = String(name || '').toLowerCase();
     return SOURCE_NAMES[key] || String(name || 'source');

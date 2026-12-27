@@ -159,3 +159,5 @@ class RecordBehind(base.BoardTest):
                          {"since": ago(0.5), "what": "Worktree of branch feat/7 moved after the last record entry."})
         stamped = facts(git=moved["git"], **{"_checks": {"*": ago(0.1)}})
         self.assertIsNone(page_of(record, stamped)["meta"]["recordBehind"])
+        ahead = facts(git=moved["git"], **{"_checks": {"*": ago(-24)}})  # stamped while the clock was ahead
+        self.assertIsNotNone(page_of(record, ahead)["meta"]["recordBehind"])

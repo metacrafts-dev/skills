@@ -2,7 +2,7 @@
 import json, os, signal, subprocess, sys
 from unittest import mock
 from tests.base import BOARD, SKILL_ROOT
-from tests.joined_base import JoinedTest, KEYS, RAW, read_assign, stamp
+from tests.joined_base import JoinedTest, KEYS, read_assign, stamp
 from engine import VERSION, inbox, project as P, setup, store as store_mod, sync
 
 DYING = """
@@ -128,8 +128,7 @@ class JoinedPathsTest(JoinedTest):
 
         clone = os.path.join(self.root, "clone")
         self._git(self.root, "clone", "-q", self.bare, clone)
-        self._git(clone, "config", "url.%s.insteadOf" % self.bare, RAW)
-        self._git(clone, "remote", "set-url", "origin", RAW)
+        self.to_github(clone)
         lines = setup.run(clone)
         self.assertIn("already there: the board branch", lines)
         other = P.find(clone)

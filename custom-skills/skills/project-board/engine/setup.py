@@ -257,13 +257,15 @@ def _work(found, cwd):
     from . import store as store_mod
     lines = []
     store = store_mod.Store(found)
-    existed = bool(store.branch())
     exchange = store.exchange()
     existed = bool(store.branch())  # the record may have come from the remote in this very exchange
     if existed:
         lines.append("already there: the board branch")
     elif exchange.startswith("local only: the remote cannot be reached"):
         return ["needs you: the remote cannot be reached; a second record would appear"], False
+    elif exchange not in ("local only: there is no remote", "local only: there is no record yet"):
+        why = safe.no_login(exchange)  # the remote was not read to the end: it may hold the record
+        return ["needs you: no record was made, a second one could appear: %s" % why], False
     else:
         try:
             store.create(_settings(found))

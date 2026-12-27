@@ -69,6 +69,7 @@ def _env(extra=None):
     """Nothing inherited may point git somewhere else, and git must not take optional locks."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_OPTIONAL_LOCKS"] = env["GIT_TERMINAL_PROMPT"] = "0"
+    env["LC_ALL"] = "C"  # git's answers are read by their words
     if extra:
         env.update({str(key): str(value) for key, value in extra.items()})
     return env

@@ -76,7 +76,7 @@ class GitAdapterTest(BoardTest):
         self.assertTrue(names["remote-only"]["remote"])
         self.assertEqual(names["remote-only"]["unpushed"], 0)
 
-    def test_fetch_is_a_step_of_the_refresh_and_a_failure_marks_the_source(self):
+    def test_fetch_is_a_step_of_the_refresh_and_a_failure_keeps_the_local_facts(self):
         repo, found = self._project()
         remote_path = self._git(repo, "remote", "get-url", "origin").strip()
         self._git(remote_path, "branch", "late", "main")
@@ -87,15 +87,15 @@ class GitAdapterTest(BoardTest):
         self.assertTrue(fetching.run(found, {}, 60)["ok"])
         facts = git_adapter.collect(found, {"mainRef": "main"}, None)
         self.assertIn("late", {row["name"] for row in facts["branches"]})
-        # a failed fetch writes fetch.json and the adapter marks the git source failed with it
+        # a failed fetch writes fetch.json; the adapter still reads, against the remote as last read
         self._git(repo, "remote", "set-url", "origin", os.path.join(self.root, "missing.git"))
         os.unlink(fetching.stamp_path(found))  # due again, the five minutes of the first fetch are over
         result = fetching.run(found, {}, 60)
         self.assertFalse(result["ok"], result)
         self.assertTrue(result["note"].startswith("Branches on the remote could not be read since "), result)
-        with self.assertRaises(RuntimeError) as caught:
-            git_adapter.collect(found, {"mainRef": "main"}, None)
-        self.assertIn("Branches on the remote could not be read since", str(caught.exception))
+        facts = git_adapter.collect(found, {"mainRef": "main"}, None)
+        self.assertIn("late", {row["name"] for row in facts["branches"]})
+        self.assertIn("as it was last read", facts["note"])
 
     def test_old_git_fallback_matches_ahead_behind(self):
         repo, found = self._project()

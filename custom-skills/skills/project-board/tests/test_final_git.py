@@ -312,9 +312,7 @@ class FetchStepTest(BoardTest):
         self.assertFalse(first["ok"], first)
         self.assertTrue(first["note"].startswith("Branches on the remote could not be read since "), first)
         self.assertEqual(project.read_json(fetching.json_path(found)), first)
-        with self.assertRaises(RuntimeError) as caught:
-            git_adapter.collect(found, {"mainRef": "main"}, None)
-        self.assertIn("Branches on the remote could not be read since", str(caught.exception))
+        self.assertIn("as it was last read", git_adapter.collect(found, {"mainRef": "main"}, None)["note"])
         # the next tries wait five minutes: no fetch is started
         log, restore = git_argv_log(self)
         try:
@@ -403,8 +401,8 @@ class FetchStepTest(BoardTest):
         self.assertEqual(facts.get("note"), "a note from the fetch")
         project.write_json(fetching.json_path(found),
                            {"ok": False, "note": "Branches on the remote could not be read since X", "at": project.now()})
-        with self.assertRaises(RuntimeError):
-            git_adapter.collect(found, {"mainRef": "main"}, None)
+        facts = git_adapter.collect(found, {"mainRef": "main"}, None)  # local facts never wait for the remote
+        self.assertIn("as it was last read", facts["note"])
 
 
 class AddressVisibilityTest(BoardTest):

@@ -34,19 +34,13 @@ def detect(project, settings):
     return bool(project.common and pj.git(project, "rev-parse", "--git-dir", check=False))
 
 
-def _fetch_answer(project):
-    """{ok, note, at} that fetching.run wrote for this refresh; None when it has not run."""
-    data = pj.read_json(os.path.join(project.state_dir, "fetch.json"), None)
-    return data if isinstance(data, dict) else None
-
-
 def _fetch_note(project):
-    """The note for the facts, and a raise marks the git source failed after a failed fetch."""
-    answer = _fetch_answer(project)
-    if answer is None:
+    """What the git facts say about the fetch; local facts are read whatever became of it."""
+    answer = pj.read_json(os.path.join(project.state_dir, "fetch.json"), None)
+    if not isinstance(answer, dict):
         return None
     if answer.get("ok") is False:
-        raise RuntimeError(_clean(answer.get("note")) or "the fetch failed")
+        return "ahead, behind and unpushed are counted against the remote as it was last read"
     raw = answer.get("note")
     return _clean(raw) if isinstance(raw, str) and raw.strip() else None
 

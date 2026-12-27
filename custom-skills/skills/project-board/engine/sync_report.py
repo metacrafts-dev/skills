@@ -37,12 +37,13 @@ def jumped(then, now_text):
     return clockmod.age(str(a), str(b)) == float("inf")
 
 
-def mark_stopped(found, why=STOP_TEXT):
+def mark_stopped(found, why=STOP_TEXT, timer=False):
     """sync.json records that the refresh of this project hit the 2-minute limit."""
     path = os.path.join(found.state_dir, "sync.json")
     data = P.read_json(path, None)
     data = dict(data) if isinstance(data, dict) else {}
     data["stopped"] = {"at": P.now(), "why": why}
+    if timer: data["lastTimer"] = P.now()  # the timer did run; the refresh did not finish
     try: P.write_json(path, data)
     except OSError: pass
     return data
@@ -67,16 +68,23 @@ def _fetching(found, board, parts, deadline, limit=60.0):
     return result if isinstance(result, dict) else None
 
 
+def exchange_deadline(fetch, deadline, total):
+    """The exchange leaves the last quarter for the page. After a failed fetch it gets 10 s: a hung remote
+    must not cost every round a minute, and `sync --all` goes through the projects one by one."""
+    until = deadline - total / 4
+    return min(until, time.monotonic() + 10) if fetch and fetch.get("ok") is False else until
+
+
 def _merge_fetch(found, active, fetch):
     """The fetching answer becomes one source; without the module its last word goes, a failure stays without facts."""
     if fetch is None:
-        sync_sources.forget(found, "fetching"); return
+        sync_sources.forget(found, "remote"); return
     ok = fetch.get("ok") is not False
     at = fetch.get("at") if isinstance(fetch.get("at"), str) and fetch.get("at").strip() else P.now()
     note = sync_clean.sanitize_text(str(fetch.get("note") or ""))
     entry = {"facts": {}, "at": at, "ok": ok, "note": note}
-    sync_sources._write_source(found, "fetching", entry)
-    active["fetching"] = dict(entry, _fresh=True) if ok else {"at": at, "ok": False, "note": note}
+    sync_sources._write_source(found, "remote", entry)
+    active["remote"] = dict(entry, _fresh=True) if ok else {"at": at, "ok": False, "note": note}
 
 
 def all_lines(results):
@@ -156,6 +164,13 @@ def exchange_failure(result, since):
         return None
     why = " ".join(str(why).split())
     return "The board could not be sent to the remote since %s: %s" % (clock(since), why)
+
+
+def page_failure(result, since, fetch):
+    """One cause, one line: a remote that could not be read has its own risk already."""
+    failed, why = exchange_result(result)
+    unread = fetch and fetch.get("ok") is False and why.startswith(("the remote cannot be reached", "out of time"))
+    return exchange_failure(result, since) if failed and not unread else None
 
 
 def timer_sentence(found, now_text):

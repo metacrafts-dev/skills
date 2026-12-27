@@ -1,8 +1,9 @@
 """Fetching, merging and pushing the record (guides/design.md, section 5)."""
 import os
+import time
 
 from . import project, sync_guard
-from .store import REMOTE_REF
+from .store import LOCK_WAIT, REMOTE_REF, Locked, lock_message
 from .store_merge_changes import merge_changes, union, values
 from .store_refs import NAMES
 
@@ -106,6 +107,18 @@ def merge_base(store, local, other):
     raise project.GitError(result.stderr, result.returncode)
 
 
+def move_ref(store, ref, new, old):
+    """False when the ref moved meanwhile; a lock file in the way is waited out, then named."""
+    until = time.monotonic() + LOCK_WAIT
+    while True:
+        done, lock = store._update_ref(ref, new, old)
+        if done or lock is None:
+            return done
+        if time.monotonic() >= until:
+            raise Locked(lock_message(*lock))
+        time.sleep(0.05)
+
+
 def merge_commit(store, name, local, other):
     base = merge_base(store, local, other)
     changes, notes, rows = merge_changes(store, base, local, other)
@@ -120,7 +133,7 @@ def merge_commit(store, name, local, other):
     if notes:
         message += "\n\nLeft out, the other side was later:\n" + "\n".join("- " + note for note in notes[:20])
     commit = store._commit(new_tree, [local, other], message)
-    return store._update_ref("refs/heads/" + name, commit, local)
+    return move_ref(store, "refs/heads/" + name, commit, local)
 
 
 def push(store, url, sha, ref):
@@ -165,9 +178,8 @@ def _exchange(store):
     if store.out_of_time():
         return "local only: out of time"
     remote = first_remote(store)
-    url, why = push_target(store)
-    if not url:
-        return "local only: " + (why or "there is no remote")
+    if not remote:
+        return "local only: there is no remote"
     why = None
     for _ in range(10):
         if store.out_of_time():
@@ -188,18 +200,19 @@ def _exchange(store):
         target = "refs/heads/" + (fetched or remote_name or name)
         if not local and not other:
             known = store.head()
-            if not known or not store._update_ref(ref, known, None):
+            if not known or not move_ref(store, ref, known, None):
                 return "local only: there is no record yet"
             local = known
         if other and not local:
-            if not store._update_ref(ref, other, None):
+            if not move_ref(store, ref, other, None):
                 return "failed: a branch %s that is not ours is in the way" % name
             return "same"
         if other and local == other:
             return "same"
         if other and is_ancestor(store, local, other):
-            store._update_ref(ref, other, local)
-            return "same"
+            if move_ref(store, ref, other, local):
+                return "same"
+            continue
         if other and not is_ancestor(store, other, local) and not merge_commit(store, name, local, other):
             continue  # the branch moved: nothing to merge yet, go round again
         sha, settings = tip_settings(store, ref)  # tip, marker and push: read from this one commit
@@ -210,6 +223,9 @@ def _exchange(store):
         blocked = push_blocked(store, sha, settings)
         if blocked:
             return "local only: " + blocked
+        url, problem = push_target(store)  # only pushing needs the address: the remote is read without it
+        if not url:
+            return "local only: " + problem
         text = push(store, url, sha, target)
         if store.out_of_time():
             return "local only: out of time"

@@ -300,7 +300,7 @@ class FinalLimits(BoardTest):
         self.assertLessEqual(calls["seconds"], 60.0)
         self.assertEqual(calls["id"], found.id)
         self.assertIn("mainRef", calls["settings"])
-        saved = read_json(os.path.join(found.state_dir, "sources", "fetching.json"))
+        saved = read_json(os.path.join(found.state_dir, "sources", "remote.json"))
         self.assertTrue(saved["ok"])
 
     def test_a_failing_fetch_is_a_risk_and_a_missing_module_is_silent(self):
@@ -311,7 +311,7 @@ class FinalLimits(BoardTest):
                 mock.patch.object(engine, "fetching", fake, create=True), \
                 mock.patch.object(sync_sources, "adapters", return_value=[]):
             sync.sync(found, "tester", force=True)
-        self.assertTrue(any("Could not read fetching" in str(row.get("what")) for row in self.risks(found)),
+        self.assertTrue(any("Could not read branches on the remote" in str(row.get("what")) for row in self.risks(found)),
                         self.risks(found))
         restore = self.without_fetching()
         try:
@@ -319,7 +319,7 @@ class FinalLimits(BoardTest):
                 sync.sync(found, "tester", force=True)
         finally:
             restore()
-        self.assertFalse(os.path.exists(os.path.join(found.state_dir, "sources", "fetching.json")))
+        self.assertFalse(os.path.exists(os.path.join(found.state_dir, "sources", "remote.json")))
 
     # Point 7: a lock file on the record branch is waited out, then named.
 

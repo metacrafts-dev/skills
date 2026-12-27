@@ -137,7 +137,7 @@ def _round(found, by, force, deadline, from_timer):
     if isinstance(gh, dict) and gh.get("_fresh") is True and gh.get("ok", True) and isinstance(gh.get("facts"), dict):
         vis_facts["github"] = gh["facts"]
     access.refresh_visibility(found, vis_facts)
-    exchange = _exchange(store, deadline)
+    exchange = _exchange(store, sync_report.exchange_deadline(fetch, deadline, PROJECT_TIME))
     exchange = sync_clean.sanitize_text(exchange) if isinstance(exchange, str) else exchange
     ex_info = sync_report.exchange_info(exchange, old_sync, now_text)
     if not store.branch():
@@ -174,10 +174,9 @@ def _round(found, by, force, deadline, from_timer):
     page["changes"] = sync_report.append_changes(found, changes, now_text)
     if not isinstance(page.get("smaller"), dict):
         page["smaller"] = {"count": 0, "since": None, "text": None}
-    failed, _why = sync_report.exchange_result(exchange)
     since = sync_report.failure_since(old_sync, exchange, now_text)
     if sync_report.jumped(since, now_text): jumps.append(now_text)
-    failure_text = sync_report.exchange_failure(exchange, since) if failed else None
+    failure_text = sync_report.page_failure(exchange, since, fetch)
     timer_line = sync_report.timer_sentence(found, now_text) if not from_timer else None
     pending, quarantined = sync_inbox.status(found.id)
     empty_notes = ["nothing found with these settings" for _name, source in sorted(active.items())
@@ -243,12 +242,12 @@ def _mark_missing(found, why=None):
 
 def _limited(found):
     """One project in its own process group: `board sync` for it alone, killed after 120 s so the next project runs."""
-    folder = found.repo if found.repo and os.path.isdir(found.repo) else (found.common if os.path.isdir(found.common) else None)
-    if not folder:
-        value = sync(found, P.tool(), from_timer=True)  # nothing to run in: the identity check marks it missing
-        return dict(value, id=found.id) if isinstance(value, dict) else {"id": found.id, "ok": True}
+    valid, why = _repo_valid(found)  # here, not in the child: a folder that is gone or changed has no child to mark it
+    if not valid:
+        return dict(_mark_missing(found, why), id=found.id)
+    folder = found.repo if found.repo and os.path.isdir(found.repo) else found.common
     try:
-        proc = subprocess.Popen([sys.executable, _BOARD, "sync"], cwd=folder, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen([sys.executable, _BOARD, "sync", "--timer"], cwd=folder, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                                 env=os.environ.copy(), close_fds=True)
     except Exception as exc:
@@ -257,7 +256,7 @@ def _limited(found):
     try:
         code = proc.wait(timeout=LIMIT_SECONDS)
     except subprocess.TimeoutExpired:
-        stopped = True; sync_report.mark_stopped(found)
+        stopped = True; sync_report.mark_stopped(found, timer=True)
     finally:
         try: os.killpg(proc.pid, signal.SIGKILL)  # the whole group goes, leader or no leader
         except OSError: pass

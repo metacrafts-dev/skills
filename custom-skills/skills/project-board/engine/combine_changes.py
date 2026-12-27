@@ -15,7 +15,8 @@ SIX_HOURS = 360
 WEEK = 7 * 24 * 60
 FRIENDLY = {"git": "branches", "github": "GitHub", "agents": "agents", "testlogs": "test logs",
             "guesses": "questions in files", "lists": "checklists", "reports": "review reports",
-            "lessons": "lessons", "decisions": "decisions", "docs": "documents", "runbook": "commands"}
+            "lessons": "lessons", "decisions": "decisions", "docs": "documents", "runbook": "commands",
+            "remote": "branches on the remote"}
 
 def friendly(name):
     """The name a person reads for a source, never its key."""
@@ -38,6 +39,8 @@ def source_risk(name, note):
     label = friendly(name)
     if isinstance(note, str) and note.startswith("not allowed on this computer yet"):
         return {"what": "%s: %s" % (_cap(label), note), "why": None, "label": None, "url": None}
+    if name == "remote" and str(note).startswith("Branches on the remote could not be read since "):
+        return {"what": note + ".", "why": None, "label": None, "url": None}
     return {"what": "Could not read %s" % label, "why": note or "no facts", "label": None, "url": None}
 
 def change_id(kind, part, subject, at):
@@ -56,10 +59,8 @@ def state_sources(old_state, state):
     return list(STATE_SOURCES) + (["testlogs"] if "tested" in (old_state, state) else [])
 
 def later(text, than, minutes):
-    """Is this time more than minutes after another one? A time in the future counts as very late."""
-    if P.when(text) is None or P.when(than) is None:
-        return False
-    return clock.age(than, text) > minutes * 60
+    """Is this time more than minutes after another one? Two events are compared, not an age."""
+    return bool(P.when(text) and P.when(than) and P.when(text) - P.when(than) > timedelta(minutes=minutes))
 
 def sources_of(facts, sources, settings):
     """page-data.md `sources`: what was read, when and whether it worked; which are healthy; which fail."""
@@ -165,7 +166,10 @@ def smaller(ctx):
 
 def record_behind(parts, ctx, record_at, check_stamp):
     """Worktrees and branches of parts that moved long after the last record entry or check stamp."""
-    stamp, limit = P.newest(record_at, check_stamp), ctx["limits"]["recordBehindMinutes"]
+    limit = ctx["limits"]["recordBehindMinutes"]
+    stamps = [at for at in (record_at, check_stamp) if P.when(at)]
+    # a stamp from a clock that was ahead ends nothing
+    stamp = P.newest(*[at for at in stamps if P.age(at, ctx["now"]) != float("inf")]) or (P.OLD.isoformat() if stamps else None)
     hits = []
     for part in parts:
         for tree in P.on_branch(part, ctx, ctx["worktrees"], "branch"):

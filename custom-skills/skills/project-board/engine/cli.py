@@ -190,14 +190,16 @@ def _cmd_setup(rest):
     except Exception as exc: raise Stop("Refused: %s" % exc, 1)
     _emit_lines(lines if isinstance(lines, list) else [str(lines)]); return 0
 def _cmd_sync(rest):
-    usage = "Usage: board sync [--all] [--force]"; pos, opts, flags = _args(rest, (), ("--all", "--force"), usage); _require(not pos, usage)
+    usage = "Usage: board sync [--all] [--force]"; pos, opts, flags = _args(rest, (), ("--all", "--force", "--timer"), usage); _require(not pos, usage)
     from . import sync
     try:
         if "--all" in flags: sync.sync_all()
         else:
             project = project_mod.find(os.getcwd()); _require(bool(project), OUTSIDE, 1)
-            result = sync.sync(project, project_mod.tool(), force="--force" in flags)
+            timer = {"from_timer": True} if "--timer" in flags else {}  # set by sync --all for its own children
+            result = sync.sync(project, project_mod.tool(), force="--force" in flags, **timer)
             if isinstance(result, str) and result: _emit(result)
+            if timer and result.get("ok") is False: return 1
     except Stop: raise
     except Exception as exc: raise Stop("Refused: %s" % exc, 1)
     return 0
