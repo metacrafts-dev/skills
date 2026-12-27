@@ -81,7 +81,8 @@ def _copy_tree(source, target):
             with open(os.path.join(root, name), "rb") as handle: data = handle.read()
             _write_bytes(os.path.join(dest, name), data)
 def _sync_pages(found):
-    """Copy the pages when they are missing or were copied by an older version; the pages of a newer version stay."""
+    """Copy the pages when they are missing or were copied by an older version; the pages of a newer version stay.
+    Each project's page folder names in app/version.txt the version it was copied from."""
     root, home = _skill_root(), P.paths()["home"]
     page_dir, site = os.path.join(root, "page"), os.path.join(home, "site")
     info_path = os.path.join(home, "engine.json")
@@ -89,10 +90,15 @@ def _sync_pages(found):
     info = info if isinstance(info, dict) else {}
     if vtuple(info.get("version")) > vtuple(VERSION):
         return  # a newer engine owns the pages: an older one copies nothing over them and does not lower the version
+    mark = os.path.join(found.site_dir, "app", "version.txt")
+    try:
+        with open(mark, "r", encoding="utf-8") as handle: copied = handle.read().strip()
+    except OSError:
+        copied = ""
     needed = [os.path.join(site, "index.html"), os.path.join(site, "app", "list.js"), os.path.join(site, "fonts", "OFL.txt"),
               os.path.join(found.site_dir, "index.html"), os.path.join(found.site_dir, "app", "core.js"),
               os.path.join(found.site_dir, "fonts", "OFL.txt")]
-    if vtuple(info.get("version")) >= vtuple(VERSION) and all(os.path.isfile(path) for path in needed):
+    if copied == VERSION and all(os.path.isfile(path) for path in needed):
         return
     for name in sorted(os.listdir(page_dir)):
         path = os.path.join(page_dir, name)
@@ -109,6 +115,7 @@ def _sync_pages(found):
     for name in ("app", "fonts"):
         if os.path.isdir(os.path.join(page_dir, name)):
             _copy_tree(os.path.join(page_dir, name), os.path.join(site, name))
+    _write_text(mark, VERSION + "\n")
     info["version"] = VERSION
     info.setdefault("path", root)
     info.setdefault("timer", None)

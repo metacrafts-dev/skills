@@ -137,6 +137,9 @@ class RenderTest(BoardTest):
         self.assertFalse(os.path.exists(os.path.join(root, "data", "docs", "how-to-run.js")))
         self.assertTrue(any(r["what"] == "2 documents are hidden because they look like they hold a secret" for r in result["risks"]))
 
+    def mark_of(self, found):
+        return os.path.join(found.site_dir, "app", "version.txt")
+
     def test_pages_copied_when_version_changes(self):
         repo = self.repo()
         found = self.found(repo)
@@ -147,7 +150,7 @@ class RenderTest(BoardTest):
         target = os.path.join(found.site_dir, "index.html")
         source = open(os.path.join(SKILL_ROOT, "page", "index.html"), encoding="utf-8").read()
         self.assertEqual(open(target, encoding="utf-8").read(), source)
-        project.write_json(info_path, {"version": "0.0.0", "path": "/x", "timer": None})
+        os.unlink(self.mark_of(found))  # pages carry no mark of their version: the engine must copy again
         with open(target, "w", encoding="utf-8") as handle:
             handle.write("stale")
         render.write(found, page(), {}, {})
@@ -157,3 +160,50 @@ class RenderTest(BoardTest):
             handle.write("stale2")
         render.write(found, page(), {}, {})
         self.assertEqual(open(target, encoding="utf-8").read(), "stale2")
+
+    def test_an_old_page_file_is_recopied_even_when_engine_json_is_current(self):
+        repo = self.repo()
+        found = self.found(repo)
+        render.write(found, page(), {}, {})
+        os.unlink(self.mark_of(found))
+        target = os.path.join(found.site_dir, "app", "next.js")
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write("old text")
+        render.write(found, page(), {}, {})
+        self.assertEqual(open(target, encoding="utf-8").read(),
+                         open(os.path.join(SKILL_ROOT, "page", "app", "next.js"), encoding="utf-8").read())
+        self.assertEqual(open(self.mark_of(found), encoding="utf-8").read().strip(), VERSION)
+
+    def test_two_projects_both_get_the_new_pages_one_after_the_other(self):
+        first = self.found(self.repo())
+        second = self.found(self.repo())
+        render.write(first, page(), {}, {})
+        render.write(second, page(), {}, {})
+        for found in (first, second):
+            os.unlink(self.mark_of(found))
+            with open(os.path.join(found.site_dir, "app", "core.js"), "w", encoding="utf-8") as handle:
+                handle.write("stale")
+        render.write(first, page(), {}, {})
+        render.write(second, page(), {}, {})
+        source = open(os.path.join(SKILL_ROOT, "page", "app", "core.js"), encoding="utf-8").read()
+        for found in (first, second):
+            self.assertEqual(open(os.path.join(found.site_dir, "app", "core.js"), encoding="utf-8").read(), source)
+            self.assertEqual(open(self.mark_of(found), encoding="utf-8").read().strip(), VERSION)
+
+    def test_a_current_mark_and_present_files_copy_nothing_again(self):
+        repo = self.repo()
+        found = self.found(repo)
+        render.write(found, page(), {}, {})
+        target = os.path.join(found.site_dir, "app", "core.js")
+        stamp = os.stat(target).st_mtime_ns
+        render.write(found, page(), {}, {})
+        self.assertEqual(os.stat(target).st_mtime_ns, stamp)
+
+    def test_a_newer_engine_in_engine_json_copies_nothing_and_writes_no_mark(self):
+        repo = self.repo()
+        found = self.found(repo)
+        project.write_json(os.path.join(self.home, "engine.json"), {"version": "9.9.9", "path": "/x", "timer": None})
+        render.write(found, page(), {}, {})
+        self.assertFalse(os.path.exists(self.mark_of(found)))
+        self.assertFalse(os.path.exists(os.path.join(found.site_dir, "app", "core.js")))
+        self.assertFalse(os.path.exists(os.path.join(found.site_dir, "index.html")))

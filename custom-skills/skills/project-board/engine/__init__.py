@@ -1,7 +1,7 @@
 """The project board engine. VERSION is what the timer unit, engine.json and sync.json carry."""
 import re
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 
 def vtuple(value):
