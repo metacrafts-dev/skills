@@ -1,0 +1,14 @@
+{
+  "id": "short-id-leave-out-to-auto",
+  "name": "short name the owner uses",
+  "lane": "lane id; the first lane is the core",
+  "order": "number within the lane",
+  "after": "part ids that must finish first",
+  "goal": "what is finished when this part is done",
+  "state": "idea, researched, planned or approved",
+  "steps": "2 to 7 steps, each a name and optional ticket",
+  "tickets": "ticket numbers of this part",
+  "branches": "branch names of this part",
+  "plan": "branch:path/to/plan.md",
+  "note": "anything else the owner should know"
+}
