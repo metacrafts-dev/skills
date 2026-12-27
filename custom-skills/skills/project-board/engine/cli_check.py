@@ -2,6 +2,7 @@
 import difflib
 import json
 import os
+import re
 from datetime import datetime, timezone
 from . import items, project as project_mod
 def snapshot(store, prefix):
@@ -93,9 +94,9 @@ def _timer_lines():
             active = project_mod.run("systemctl", ["is-active", "project-board.timer"]).strip() == "active"
         except Exception:
             active = False
-        return [] if active else ["The timer is stopped."]
+        return [] if active else ["The timer is stopped. Run: board setup"]
     if isinstance(state, dict) and not state.get("active"):
-        return ["The timer is stopped."]
+        return ["The timer is stopped. Run: board setup"]
     return []
 def _data_times(data):
     times = []
@@ -177,12 +178,49 @@ def _moved_parts(parts, sources, checks):
                 seen.add(pid)
                 break
     return moved
-def _can_wait(row, checks, now_dt):
+def _row_time(row, store):
+    """When a question was saved: its asked time, else savedAt, else the commit that saved it."""
+    for key in ("asked", "savedAt"):
+        value = row.get(key)
+        if _parse(value):
+            return value
+    item_id = row.get("id")
+    committed = getattr(store, "committed_at", None)
+    if isinstance(item_id, str) and item_id and callable(committed):
+        try:
+            value = committed("decisions/%s.json" % item_id)
+        except Exception:
+            value = None
+        if _parse(value):
+            return value
+    return None
+
+def _can_wait(row, checks, now_dt, store):
     """A question marked later can wait: check does not nag about it for 7 days."""
     if row.get("later") is not True:
         return False
-    age = _age_minutes(_newest(_stamp_at(checks, row.get("id")), row.get("asked")), now_dt)
+    age = _age_minutes(_newest(_stamp_at(checks, row.get("id")), _row_time(row, store)), now_dt)
     return age is not None and age <= 7 * 24 * 60
+
+def _allow_lines(sources):
+    """The board allow command for a source that was refused on this computer."""
+    from . import combine_changes as C
+    lines, seen = [], set()
+    for source in sources:
+        data = source.get("data") if isinstance(source.get("data"), dict) else {}
+        if data.get("ok") is not False or not isinstance(data.get("note"), str):
+            continue
+        hit = re.search(r"board allow '([^']+)'", data.get("note"))
+        if not hit:
+            continue
+        pattern = hit.group(1)
+        if pattern in seen:
+            continue
+        seen.add(pattern)
+        label = C.friendly(source.get("name"))
+        lines.append(_cut("%s: not allowed on this computer yet. Run: board allow '%s'"
+                          % (label[:1].upper() + label[1:], pattern)))
+    return lines
 def run(project, store, now=None, by=None):
     now = now or project_mod.now()
     by = by or project_mod.tool()
@@ -197,6 +235,7 @@ def run(project, store, now=None, by=None):
         lines.append("The refresh has not run yet.")
     elif (_age_minutes(newest, now_dt) or 0) > 10:
         lines.append("The refresh stopped: the facts are older than 10 minutes.")
+    lines.extend(_allow_lines(sources))
     decisions = [v for v in snapshot(store, "decisions/").values() if isinstance(v, dict) and v.get("id")]
     parts = [v for v in snapshot(store, "parts/").values() if isinstance(v, dict) and v.get("id")]
     board = store.read("board.json")
@@ -206,10 +245,12 @@ def run(project, store, now=None, by=None):
     except (TypeError, ValueError):
         hours = 24.0
     checks = load_checks(project)
-    waiting = sorted([d for d in decisions if d.get("state") == "waiting"], key=lambda d: str(d.get("asked") or ""))
+    waiting = sorted([d for d in decisions if d.get("state") == "waiting"],
+                     key=lambda d: (bool(d.get("later")) and not bool(d.get("urgent")), not bool(d.get("urgent")),
+                                    str(_row_time(d, store) or "")))
     listed = set()
     for row in waiting:
-        if _can_wait(row, checks, now_dt):
+        if _can_wait(row, checks, now_dt, store):
             continue
         miss = row.get("missing") if isinstance(row.get("missing"), list) else []
         miss = [str(word) for word in miss if str(word).strip()]
@@ -218,9 +259,9 @@ def run(project, store, now=None, by=None):
                               % (row["id"], ", ".join(miss), row["id"])))
             listed.add(row["id"])
     for row in waiting:
-        if row["id"] in listed or _can_wait(row, checks, now_dt):
+        if row["id"] in listed or _can_wait(row, checks, now_dt, store):
             continue
-        age = _age_minutes(_newest(_stamp_at(checks, row["id"]), row.get("asked")), now_dt)
+        age = _age_minutes(_newest(_stamp_at(checks, row["id"]), _row_time(row, store)), now_dt)
         if age is not None and age > hours * 60:
             shown = int(hours) if hours == int(hours) else ("%g" % hours)
             lines.append(_cut("Question %s is not confirmed for %s hours. Run: board ok %s"

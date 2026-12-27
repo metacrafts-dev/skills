@@ -151,11 +151,35 @@ window.BOARD = window.BOARD || {};
     else fallback();
   };
 
+  // The footer names the sources that were not read in words a person knows, and links to the risks group.
+  var SOURCE_NAMES = { git: 'branches', github: 'GitHub', agents: 'agents', testlogs: 'test logs',
+    guesses: 'questions in files', lists: 'checklists', reports: 'review reports', lessons: 'lessons',
+    decisions: 'decisions', docs: 'documents', runbook: 'commands' };
+  B.sourceName = function (name) {
+    var key = String(name || '').toLowerCase();
+    return SOURCE_NAMES[key] || String(name || 'source');
+  };
+  B.missingSources = function (list) {
+    return (list || []).filter(function (s) { return s && (s.missing === true || (s.missing === undefined && s.ok === false)); });
+  };
+  B.paintSources = function () {
+    var m = B.meta || {}, src = document.querySelector('[data-sources]');
+    if (!src) return;
+    var bad = B.missingSources(m.sources), names = [];
+    src.textContent = '';
+    src.hidden = !bad.length;
+    if (!bad.length) return;
+    bad.forEach(function (s) { var n = B.sourceName(s.name); if (names.indexOf(n) < 0) names.push(n); });
+    src.appendChild(document.createTextNode('Not read: ' + names.join(', ') + '. See '));
+    src.appendChild(B.el('a', { href: 'index.html#risks' }, 'Risks and doubts'));
+    src.appendChild(document.createTextNode('.'));
+  };
+
   // Page chrome: project name, freshness, footer, missing files.
   function chrome() {
     var m = B.meta || {}, name = document.querySelector('[data-project]'), fresh = document.querySelector('[data-fresh]');
-    var facts = document.querySelector('[data-facts]'), src = document.querySelector('[data-sources]'), miss = document.querySelector('[data-missing]');
-    var bad = (m.sources || []).filter(function (s) { return s && s.ok === false; }), age = ms(m.generated);
+    var facts = document.querySelector('[data-facts]'), miss = document.querySelector('[data-missing]');
+    var age = ms(m.generated);
     if (name) name.textContent = m.project || 'Project board';
     if (m.project) document.title = document.title.replace('project board', m.project);
     if (fresh) {
@@ -164,10 +188,7 @@ window.BOARD = window.BOARD || {};
       else fresh.hidden = true;
     }
     if (facts) facts.textContent = m.generated ? 'Facts from ' + B.clock(m.generated) + ' (' + B.ago(m.generated, Date.now()) + ').' + (m.recordAt ? ' Record from ' + B.clock(m.recordAt) + '.' : '') : 'No facts time.';
-    if (src) {
-      src.hidden = !bad.length;
-      src.textContent = bad.length ? 'Could not read: ' + bad.map(function (s) { return s.name; }).join(', ') + '.' : '';
-    }
+    B.paintSources();
     if (miss) {
       miss.hidden = !B.missing.length;
       B.missing.forEach(function (f) { miss.appendChild(B.el('span', { class: 'miss' }, 'Missing: ' + f)); });

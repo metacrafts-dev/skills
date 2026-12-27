@@ -213,7 +213,7 @@ class CliTest(BoardTest):
         self.assertEqual(board["adapters"], {"github": {"on": False}}); self.assertEqual(board["readRefs"][1]["paths"], ["docs/*"]); self.assertIs(board["push"], False)
         code, out = self.run_cli(["set", "board", 'adapters.github:={"on": true, "note": "x"}']); self.assertEqual(code, 0, out)
         self.assertEqual(self.record("board.json")["adapters"]["github"], {"on": True, "note": "x"})
-        for bad in ("name=x", "projectBoard:=2", "push:=yes", "limits.nope:=1", "adapters.nope:={}", 'adapters.git:={"on": "no"}',
+        for bad in ("projectBoard:=2", "push:=yes", "limits.nope:=1", "adapters.nope:={}", 'adapters.git:={"on": "no"}',
                     "lanes:=[]", 'lanes:=[{"id": "Bad Id", "name": "x", "serial": true}]', "readRefs:=[{}]", "limits.questionHours:=-1"):
             code, out = self.run_cli(["set", "board", bad]); self.assertEqual(code, 1, bad); self.assertTrue(out); self.assertLess(len(out), 200)
         self.assertEqual(self.record("board.json")["projectBoard"], 1); self.assertEqual(self.record("board.json")["name"], "demo")

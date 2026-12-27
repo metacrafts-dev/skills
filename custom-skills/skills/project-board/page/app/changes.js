@@ -13,6 +13,8 @@
         c.label ? ' · ' : null, c.label ? B.link(c.label, c.url) : null));
   }
 
+  var SHOW = 12;
+
   function changes(box) {
     var all = (B.changes || []).slice().sort(function (a, b) { return (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0); });
     var snap = !!(B.meta && B.meta.snapshot), gen = Date.parse((B.meta || {}).generated);
@@ -26,11 +28,20 @@
     var list = el('div', { class: 'rows' }), s = B.smaller;
     box.querySelector('summary').textContent = label;
     box.querySelector('summary').appendChild(el('span', { class: 'count' }, String(hits.length)));
-    if (!hits.length) list.appendChild(el('p', { class: 'empty' }, known ? 'Nothing changed since your last visit.' : 'Nothing changed in the last 24 hours.'));
-    hits.forEach(function (c) { list.appendChild(row(c)); });
-    if (s && s.count) {
-      list.appendChild(el('p', { class: 'row-sub' }, 'and ' + s.count + ' smaller changes since ' + (B.clock(s.since) || 'an unknown time') + (s.text ? ' — ' + s.text : '')));
+    function fill(limit) {
+      list.textContent = '';
+      if (!hits.length) list.appendChild(el('p', { class: 'empty' }, known ? 'Nothing changed since your last visit.' : 'Nothing changed in the last 24 hours.'));
+      hits.slice(0, limit).forEach(function (c) { list.appendChild(row(c)); });
+      if (hits.length > limit) {
+        var btn = el('button', { class: 'btn', type: 'button' }, 'and ' + (hits.length - limit) + ' more');
+        btn.onclick = function () { fill(hits.length); };
+        list.appendChild(el('p', { class: 'more' }, btn));
+      }
+      if (s && s.count) {
+        list.appendChild(el('p', { class: 'row-sub' }, 'and ' + s.count + ' smaller changes since ' + (B.clock(s.since) || 'an unknown time') + (s.text ? ' — ' + s.text : '')));
+      }
     }
+    fill(SHOW);
     box.appendChild(list);
   }
 
@@ -50,9 +61,17 @@
     box.appendChild(rows);
   }
 
+  function openRisks() {
+    if (window.location.hash !== '#risks') return;
+    var r = document.querySelector('[data-risks]');
+    if (r) r.open = true;
+  }
+
   B.ready(function () {
     var c = document.querySelector('[data-changes]'), r = document.querySelector('[data-risks]');
     if (c) changes(c);
     if (r) risks(r);
+    openRisks();
+    if (window.addEventListener) window.addEventListener('hashchange', openRisks);
   });
 })();

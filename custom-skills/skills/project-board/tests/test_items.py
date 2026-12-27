@@ -220,7 +220,9 @@ class ItemsTest(BoardTest):
     def test_ask_keeps_a_given_time_that_is_not_in_the_future(self):
         item, _ = items.ask(full_decision(asked="2026-01-01T08:00:00+00:00"), {}, NOW, "tester")
         self.assertEqual(item["asked"], "2026-01-01T08:00:00+00:00")
-        for bad in ("2026-01-03T08:00:00+00:00", "not a time", "", 5, None):
+        item, _ = items.ask(full_decision(asked=None), {}, NOW, "tester")
+        self.assertIsNone(item["asked"])
+        for bad in ("2026-01-03T08:00:00+00:00", "not a time", "", 5):
             with self.subTest(asked=bad):
                 item, _ = items.ask(full_decision(asked=bad), {}, NOW, "tester")
                 self.assertEqual(item["asked"], NOW)

@@ -73,9 +73,10 @@ def waiting_rows(decisions, terms, ctx, checks):
             "about": [P.ref_link(a, ctx) or {"label": None if isinstance(a, dict) else str(a), "url": None} for a in P.seq(item.get("about"))],
             "source": P.ref_link(item.get("home"), ctx) or plain(item.get("home")), "full": not missing, "missing": missing,
             "old": (P.age(P.newest(asked, checks.get(item.get("id"))), ctx["now"]) or 0) > ctx["limits"]["questionHours"] * 60,
-            "maybeAnswered": why, "later": bool(item.get("later")),
+            "maybeAnswered": why, "later": bool(item.get("later")), "urgent": bool(item.get("urgent")),
         })
-    rows.sort(key=lambda row: (bool(row.get("later")), not row["blocks"], -len(row["blocks"]),
+    rows.sort(key=lambda row: (bool(row.get("later")) and not row.get("urgent"), not bool(row.get("urgent")),
+                               not row["blocks"], -len(row["blocks"]),
                                -(P.age(row["asked"], ctx["now"]) or 0), str(row["id"])))
     return rows, extra
 

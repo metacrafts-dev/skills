@@ -3,7 +3,7 @@ import os
 import re
 
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
-FIELDS = ("mainRef", "readRefs", "denyPaths", "lanes", "limits", "push", "adapters")
+FIELDS = ("mainRef", "readRefs", "denyPaths", "lanes", "limits", "push", "name", "adapters")
 LIMITS = ("recordBehindMinutes", "questionHours", "silentMinutes")
 
 
@@ -145,6 +145,8 @@ def apply(board, field, value):
         board[name] = _limits(board.get("limits"), value)
     elif name == "push":
         board[name] = _bool(value, "push")
+    elif name == "name":
+        board[name] = _text(value, "name")
     elif name == "adapters":
         board[name] = _adapters(board.get("adapters"), value)
     else:

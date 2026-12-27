@@ -11,7 +11,13 @@ def context(parts, facts, settings, now):
     prs = P.listing(github.get("prs"))
     tickets, branches, clashes = P.claims(parts, prs)
     rows = P.listing(docs.get("docs"))
+    raw_reg = next((facts.get(key) for key in ("_registeredAt", "registeredAt", "_addedAt", "addedAt", "_registration")
+                    if facts.get(key) not in (None, "")), None)
+    if isinstance(raw_reg, dict):
+        raw_reg = raw_reg.get("addedAt") or raw_reg.get("at") or raw_reg.get("registeredAt")
+    registered = raw_reg if isinstance(raw_reg, str) and P.when(raw_reg) else None
     return {
+        "registeredAt": registered,
         "now": P.when(now), "now_text": now, "limits": R.limits_of(settings),
         "repo": safe.no_login(github.get("url")) if isinstance(github.get("url"), str) else None,
         "git": git, "git_branches": P.listing(git.get("branches")), "worktrees": P.listing(git.get("worktrees")),
@@ -57,7 +63,7 @@ def build(record, facts, sources, before, now):
                            "bug": (row["bug"] or {}).get("what"), "bugFrom": ("record" if noted else "issue") if row["bug"] else None}
     waiting, extra = R.waiting_rows(decisions, R.group(record, "terms"), ctx, checks)
     names = {p.get("id"): p.get("name") or p.get("id") for p in parts}
-    extra += [{"what": "Could not read %s" % name, "why": note or "no facts", "label": None, "url": None} for name, note in failing]
+    extra += [C.source_risk(name, note) for name, note in failing]
     extra += [{"what": "A part needs a part that is not in the record", "why": "%s names %s" % (names.get(pid) or pid, other), "label": None, "url": None} for pid, other in dropped]
     extra += [{"what": "These parts wait for each other", "why": ", ".join(waiting_for), "label": None, "url": None} for waiting_for in P.cycles(parts)]
     extra += [{"what": "Ticket #%d is named by two parts" % n, "why": "%s and %s" % (names.get(first) or first, names.get(second) or second), "label": None, "url": None} for n, first, second in ctx["clashes"]]

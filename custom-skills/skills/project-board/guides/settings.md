@@ -6,6 +6,7 @@ They live in `board.json` on the `board` branch. Change one with `board set boar
 
 | Field | Meaning |
 |---|---|
+| `name` | the name on the pages and in the messages |
 | `mainRef` | the branch that counts as "merged" |
 | `readRefs` | where documents are read, first match wins. An entry with `paths` gives only those |
 | `denyPaths` | documents that never appear, as patterns. Secrets and `.env` files are always left out |
@@ -23,6 +24,7 @@ Sources are under `adapters`, each with `on` (true or false; without it the sour
 | `testlogs` | `glob`, and patterns `pass`, `fail`, `commit` for the text and `name` for the path |
 | `lists` | list of `{name, ref, path, kind: "checklist" or "table" or "json", key, value}`. For `json`, entries with `key` = `value` count as open |
 | `guesses` | list of `{file, pattern, title}`: lines that look like a question to the owner; group 1 is the question |
-| `git`, `github`, `agents`, `runbook`, `decisions`, `lessons`, `reports` | only `on` |
+| `decisions` | `files`: list of `{ref, path, all, at}`. Without `files`, ADR folders and `decisions*.md` tables are read. With `all` true every table row with an id in its first cell counts as decided at `at` ("YYYY-MM-DD"), unless the row has another date or the word "open", "rejected" or "waiting"; `words` come only from quoted text |
+| `git`, `github`, `agents`, `runbook`, `lessons`, `reports` | only `on` |
 
 Done when `board sync` runs without a source error and the page shows what you added.

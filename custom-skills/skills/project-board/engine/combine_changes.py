@@ -1,6 +1,7 @@
 """Changes since the last snapshot, the smaller changes, the risks, the sources and the record behind (section 6). Pure."""
 
 import hashlib
+import re
 from datetime import timedelta
 
 try:
@@ -12,6 +13,32 @@ ADAPTERS = ("git", "github", "agents", "docs", "runbook", "decisions", "lists", 
 STATE_SOURCES = ("git", "github")
 SIX_HOURS = 360
 WEEK = 7 * 24 * 60
+FRIENDLY = {"git": "branches", "github": "GitHub", "agents": "agents", "testlogs": "test logs",
+            "guesses": "questions in files", "lists": "checklists", "reports": "review reports",
+            "lessons": "lessons", "decisions": "decisions", "docs": "documents", "runbook": "commands"}
+
+def friendly(name):
+    """The name a person reads for a source, never its key."""
+    text = str(name)
+    return FRIENDLY.get(text, text)
+
+def _cap(text):
+    return text[:1].upper() + text[1:]
+
+def _clean_note(note):
+    """A source note for the page: no absolute path; a refusal points to board check."""
+    if not isinstance(note, str):
+        return note
+    if "not allowed on this computer" in note or "board allow" in note:
+        return "not allowed on this computer yet. `board check` says how to allow it."
+    return re.sub(r"(?<!\w)(?:/|~|\.\./)[^\s,;)]+", "[path]", note)
+
+def source_risk(name, note):
+    """The risk of a missing source, with a friendly name and a reason without paths."""
+    label = friendly(name)
+    if isinstance(note, str) and note.startswith("not allowed on this computer yet"):
+        return {"what": "%s: %s" % (_cap(label), note), "why": None, "label": None, "url": None}
+    return {"what": "Could not read %s" % label, "why": note or "no facts", "label": None, "url": None}
 
 def change_id(kind, part, subject, at):
     """A stable id: the same kind, part, subject and minute always give the same id."""
@@ -41,11 +68,14 @@ def sources_of(facts, sources, settings):
         said = sources.get(name) if isinstance(sources.get(name), dict) else {}
         setting = on.get(name) if isinstance(on.get(name), dict) else {}
         ok = isinstance(facts.get(name), dict) and said.get("ok") is not False
-        note = said.get("note") or (None if ok else "switched off in the record" if setting.get("on") is False
-                                    else "no facts" if setting.get("on") is True else "not read")
-        rows.append({"name": name, "at": said.get("at"), "ok": ok, "note": note})
+        raw = said.get("note") if isinstance(said.get("note"), str) and said.get("note").strip() else None
+        note = _clean_note(raw) if raw else (None if ok else "switched off in the record" if setting.get("on") is False
+                                             else "no facts" if setting.get("on") is True else "not read")
+        missing = (setting.get("on") is not False and
+                   (said.get("ok") is False or (setting.get("on") is True and not ok)))
+        rows.append({"name": name, "at": said.get("at"), "ok": ok, "note": note, "missing": missing})
         healthy[name] = ok
-        if said.get("ok") is False or (setting.get("on") is True and not ok): failing.append((name, note))
+        if missing: failing.append((name, note))
     return rows, healthy, failing
 
 def completion_time(part, ctx):
@@ -60,8 +90,9 @@ def tag_of(row, ctx):
     return next((t for t in ctx["tags"] if "in version %s" % t.get("name") == note), None) or {"name": note.replace("in version ", ""), "at": None}
 
 def backfill(page, ctx, parts):
-    """A first run fills the last 7 days from close, merge and tag times."""
-    out = []
+    """A first run fills the last 7 days from close, merge and tag times; older step events are kept, at most 40."""
+    out, old_steps = [], []
+    registered = P.when(ctx.get("registeredAt"))
     for row in page["parts"]:
         part = parts.get(row["id"]) or {}
         if row["state"] == "released":
@@ -73,9 +104,14 @@ def backfill(page, ctx, parts):
             if P.fresh(at, ctx["now"], WEEK):
                 out.append(change("completed", row["id"], row["id"], at, "Completed: %s." % row["name"]))
         for step in P.listing(part.get("steps")):
-            if P.fresh(step.get("done"), ctx["now"], WEEK):
-                out.append(change("step", row["id"], step.get("name"), step.get("done"),
-                                  "Step finished: %s." % P.cut(step.get("name"), 90)))
+            when = step.get("done")
+            item = change("step", row["id"], step.get("name"), when, "Step finished: %s." % P.cut(step.get("name"), 90))
+            if P.fresh(when, ctx["now"], WEEK):
+                out.append(item)
+            elif registered and P.when(when) and P.when(when) < registered:
+                old_steps.append(item)
+    if old_steps:
+        out.extend(P.newest_first(old_steps)[:40])
     return P.newest_first(out)
 
 def changes(before, snapshot, page, ctx, parts, questions):

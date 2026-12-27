@@ -228,6 +228,8 @@ def compute(project, store, op, args, by, read):
             new = items.set_field(new, field, value, known_terms=known)
         if kind == "part":
             new["at"], new["by"] = now, by
+        elif kind == "decision":
+            new["savedAt"] = now
         return {path: new}, ["Saved: %s %s." % (item_id, names)]
     if op == "note":
         raw = {"text": args.get("text"), "kind": args.get("kind", "note")}

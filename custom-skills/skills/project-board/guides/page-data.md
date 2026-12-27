@@ -6,8 +6,8 @@ Missing knowledge is `null` and must be shown as missing, never as fine.
 
 | File | Key | Shape |
 |---|---|---|
-| meta.js | `meta` | `{project, slug, snapshot:bool, generated, recordAt, recordBehind:{since, what}\|null, sources:[{name, at, ok, note}], days:["YYYY-MM-DD"], deniedDocs:int}`; `snapshot` is true in day copies and samples; `deniedDocs` is the number of documents left out on purpose |
-| waiting.js | `waiting` | `[{id, kind:"decision"\|"action", ask, explain, terms:{word:meaning}, options:[{id,do,gain,cost}], steps:["..."], pick, because, adviceFrom:{label,url}\|null, undo:"easy"\|"hard"\|"never"\|null, blocks:["..."], about:[{label,url}], asked, source:{label,url}, full:true\|false, missing:[".."], old:bool, maybeAnswered:"why"\|null, later:bool}]` options for a decision, steps for an action. Order = most important first; items with `later` true come after all others |
+| meta.js | `meta` | `{project, slug, snapshot:bool, generated, recordAt, recordBehind:{since, what}\|null, sources:[{name, at, ok, note, missing:bool}], days:["YYYY-MM-DD"], deniedDocs:int}`; `snapshot` is true in day copies and samples; `deniedDocs` is the number of documents left out on purpose |
+| waiting.js | `waiting` | `[{id, kind:"decision"\|"action", ask, explain, terms:{word:meaning}, options:[{id,do,gain,cost}], steps:["..."], pick, because, adviceFrom:{label,url}\|null, undo:"easy"\|"hard"\|"never"\|null, blocks:["..."], about:[{label,url}], asked, source:{label,url}, full:true\|false, missing:[".."], old:bool, maybeAnswered:"why"\|null, later:bool, urgent:bool}]` options for a decision, steps for an action. Order = most important first; items with `urgent` true come first, the rest as today, items with `later` true come after all others |
 | guesses.js | `guesses` | `[{title, why, label, url}]` script guesses that may wait for the owner |
 | carrying.js | `carrying` | `[{ask, words, at, state}]` answered, not carried out yet |
 | decided.js | `decided` | `[{id, ask, words, at, home:{label,url}}]` newest first; `words` = the owner's exact words or null |

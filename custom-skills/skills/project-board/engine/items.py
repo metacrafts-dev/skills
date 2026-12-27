@@ -19,7 +19,9 @@ def _moment(text):
     except ValueError: return None
     return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
 def _asked(raw, now):
-    """A given asked time, when it is valid and not in the future; else now."""
+    """A given asked time, when it is valid and not in the future; null stays null; else now."""
+    if "asked" in raw and raw.get("asked") is None:
+        return None
     given = raw.get("asked")
     if isinstance(given, str) and given.strip():
         mine, current = _moment(given), _moment(now)
@@ -101,13 +103,15 @@ def ask(raw, known_terms, now, by):
         "adviceFrom": raw.get("adviceFrom") if isinstance(raw.get("adviceFrom"), (dict, str)) else None,
         "undo": raw.get("undo") if raw.get("undo") in UNDO else None,
         "blocks": [str(x) for x in _list(raw.get("blocks"))],
-        "about": _about(raw.get("about")), "asked": _asked(raw, now), "by": by, "state": "waiting", "answer": None,
+        "about": _about(raw.get("about")), "asked": _asked(raw, now), "savedAt": now, "by": by, "state": "waiting", "answer": None,
         "home": home.strip() if isinstance(home, str) and home.strip() else None,
         "doneAt": None, "why": _text(again) or None,
     }
     item["missing"] = missing(item, known_terms)
     if "later" in raw:
         item["later"] = _flag(raw.get("later"), "later")
+    if "urgent" in raw:
+        item["urgent"] = _flag(raw.get("urgent"), "urgent")
     return item, item["missing"]
 def answer(item, option, words, home, now, by):
     if not isinstance(item, dict): raise ValueError("No such question.")
@@ -225,6 +229,8 @@ def set_field(item, field, value, known_terms=None):
         new["plan"] = value
     elif field == "later":
         new["later"] = _flag(value, "later")
+    elif field == "urgent":
+        new["urgent"] = _flag(value, "urgent")
     elif field == "live":
         new["live"] = _live(value)
     else: new[field] = value

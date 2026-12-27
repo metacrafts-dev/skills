@@ -69,7 +69,7 @@ const home = async () => {
   check('home: bug is red "bug found"; fixed and step are named', ch.rows.some((r) => r.text.startsWith('bug found') && r.bad && r.badColor !== r.color) && ch.rows.some((r) => r.text.startsWith('fixed')) && ch.rows.some((r) => r.text.startsWith('step finished')), ch.rows);
   const foot = await ev("({ facts: document.querySelector('[data-facts]').textContent, src: document.querySelector('[data-sources]').textContent, fresh: document.querySelector('[data-fresh]').textContent, risks: [...document.querySelectorAll('[data-risks] .row-main')].map((x) => x.textContent), days: (() => { const s = document.querySelector('[data-days] select'); return s ? { label: document.querySelector('[data-days] .lab').textContent, opts: [...s.options].map((o) => o.value) } : null; })() })");
   check('home: footer facts, record time and record behind', /Facts from 02:15 \(.+ ago\)\. Record from 01:40\. The record is behind: two questions are not filed yet\./.test(foot.facts), foot.facts);
-  check('home: bad source says missing since', foot.src.includes('Missing since 02:10: GitHub (rate limit).'), foot.src);
+  check('home: missing source footer line', foot.src.includes('Not read: GitHub. See Risks and doubts.'), foot.src);
   check('home: record behind is one line in risks and doubts', foot.risks.includes('The record is behind: two questions are not filed yet') && foot.risks.length === 3, foot.risks);
   check('home: sample header, day select with valid days', foot.fresh.startsWith('Sample: a snapshot of') && foot.days && foot.days.label === 'Look at another day' && JSON.stringify(foot.days.opts) === '["","2026-12-26","2026-12-25"]', [foot.fresh, foot.days]);
 };
@@ -303,7 +303,7 @@ const time = async () => {
   check('age: header warning after 10 minutes', age.cls.includes('warn') && age.fresh === 'Not updated for 23 min. The refresh may have stopped.', age);
   const expectedFacts = 'Facts from ' + hhmm(now - 23 * 60000) + ' (23 min ago). Record from ' + hhmm(now - 60 * 60000) + '. The record is behind: two questions are not filed yet.';
   check('age: footer facts with age, record time and record behind', age.facts === expectedFacts, [age.facts, expectedFacts]);
-  check('age: bad source says missing since time, name and note', age.src.includes('Missing since ' + hhmm(now - 5 * 60000) + ': GitHub (rate limit).'), age.src);
+  check('age: missing source footer line', age.src.includes('Not read: GitHub. See Risks and doubts.'), age.src);
   check('age: record behind in risks', age.risks.includes('The record is behind: two questions are not filed yet') && age.count === '3', age);
   writeMeta({ project: 'Age Board', slug: 'age-board', snapshot: false, generated: iso(Date.now() - 2 * 60000), recordAt: null, recordBehind: null, sources: [], days: [] });
   await go('index.html', { query: '?young' });
@@ -336,6 +336,44 @@ const time = async () => {
   await go('index.html', { query: '?v4' });
   const same = await ev("(() => { const s = document.querySelector('[data-changes] summary'); return { label: s.firstChild.nodeValue, count: s.querySelector('.count').textContent, seen: +localStorage.getItem('board.lastSeen.visit-board'), start: localStorage.getItem('board.visitStart.visit-board') }; })()");
   check('visit: a reload inside 30 minutes keeps visitStart', same.label === 'Changed since your last visit' && same.count === '1' && same.start === String(oldSeen) && same.seen > seenAfter, same);
+  const srcNow = Date.now();
+  writeMeta({
+    project: 'Source Board', slug: 'source-board', snapshot: true, generated: iso(srcNow - 60000), recordAt: null, recordBehind: null, days: [],
+    sources: [
+      { name: 'github', at: iso(srcNow - 5 * 60000), ok: false, note: 'rate limit', missing: true },
+      { name: 'testlogs', at: iso(srcNow - 4 * 60000), ok: false, note: 'not allowed', missing: true },
+      { name: 'lists', at: iso(srcNow - 3 * 60000), ok: false, note: 'no facts', missing: true },
+      { name: 'reports', at: iso(srcNow - 2 * 60000), ok: false, note: 'no facts', missing: false },
+      { name: 'git', at: iso(srcNow - 60000), ok: true, note: '', missing: false }
+    ]
+  });
+  const seenPages = [];
+  for (const page of ['index.html', 'decisions.html', 'roadmap.html', 'documents.html']) {
+    await go(page, { query: '?src-' + page });
+    const foot = await ev("(() => { const b = document.querySelector('[data-sources]'), a = b && b.querySelector('a'); return { hidden: b.hidden, text: b.textContent, href: a && a.getAttribute('href') }; })()");
+    seenPages.push(page + '|' + foot.hidden + '|' + foot.text + '|' + foot.href);
+  }
+  check('sources: every page footer names friendly missing sources, not missing:false, links to risks',
+    seenPages.length === 4 && seenPages.every((x) => x.endsWith('|false|Not read: GitHub, test logs, checklists. See Risks and doubts.|index.html#risks')), seenPages);
+  await go('decisions.html', { query: '?src-click' });
+  await ev("document.querySelector('[data-sources] a').click()");
+  const riskOpen = await waitFor("location.pathname.endsWith('/index.html') && location.hash === '#risks' && document.querySelector('[data-risks]').open === true", 5000);
+  check('sources: footer link opens Risks and doubts on Home', riskOpen);
+  const rowCss = await ev("(() => { const q = (sel) => { const e = document.querySelector(sel); if (!e) return null; const s = getComputedStyle(e); return { ws: s.whiteSpace, ov: s.overflow, to: s.textOverflow }; }; return { needs: q('[data-needs] .row-sub'), now: q('[data-now] .row-sub') }; })()");
+  check('home rows: advice and detail line is one line cut by CSS ellipsis',
+    rowCss.needs && rowCss.needs.ws === 'nowrap' && rowCss.needs.ov === 'hidden' && rowCss.needs.to === 'ellipsis'
+    && rowCss.now && rowCss.now.ws === 'nowrap' && rowCss.now.ov === 'hidden' && rowCss.now.to === 'ellipsis', rowCss);
+  const manyMeta = { project: 'Many Changes', slug: 'many-changes', snapshot: true, generated: iso(srcNow - 60000), recordAt: null, recordBehind: null, sources: [], days: [] };
+  writeMeta(manyMeta);
+  const many = [];
+  for (let i = 0; i < 47; i++) many.push({ at: iso(srcNow - 60000 - (i + 1) * 60000), kind: 'step', part: null, text: 'Change ' + i, label: null, url: null });
+  writeBoard('changes', 'window.BOARD.changes = ' + JSON.stringify(many) + '; window.BOARD.smaller = ' + JSON.stringify({ count: 0, since: iso(srcNow), text: '' }) + ';');
+  await go('index.html', { query: '?many' });
+  const capped = await ev("(() => { const b = document.querySelector('[data-changes]'), btn = b.querySelector('.more button'); return { count: b.querySelector('.count').textContent, rows: b.querySelectorAll('.rows .row').length, btn: btn && btn.textContent, tag: btn && btn.tagName }; })()");
+  check('changed: 12 rows then a button with the rest', capped.count === '47' && capped.rows === 12 && capped.btn === 'and 35 more' && capped.tag === 'BUTTON', capped);
+  await ev("document.querySelector('[data-changes] .more button').click()");
+  const allRows = await ev("(() => { const b = document.querySelector('[data-changes]'); return { rows: b.querySelectorAll('.rows .row').length, btn: !!b.querySelector('.more button') }; })()");
+  check('changed: the button shows all rows and goes away', allRows.rows === 47 && !allRows.btn, allRows);
 };
 
 const days = async () => {

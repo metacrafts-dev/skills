@@ -129,7 +129,13 @@ def _cmd_set(rest):
     _require(len(rest) >= 2, "Usage: board set <id> <field>=<value> ...")
     fields = [_assignment(text) for text in rest[1:]]; project, store = _context()
     if rest[0] == "board":  # push=false is read as the boolean false, not as the word
-        fields = [(field, {"true": True, "false": False}[value.strip().lower()]) if field == "push" and isinstance(value, str) and value.strip().lower() in ("true", "false") else (field, value) for field, value in fields]
+        def _value(field, value):
+            if field == "push" and isinstance(value, str) and value.strip().lower() in ("true", "false"):
+                return {"true": True, "false": False}[value.strip().lower()]
+            if field == "name" and isinstance(value, str) and len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                return value[1:-1]
+            return value
+        fields = [(field, _value(field, value)) for field, value in fields]
     return _saved(project, store, "set", _with_revision(store, rest[0], {"id": rest[0], "fields": fields}), project_mod.tool())
 def _cmd_note(rest):
     usage = 'Usage: board note [--task] "text"'; pos, opts, flags = _args(rest, (), ("--task",), usage); _require(len(pos) == 1, usage)

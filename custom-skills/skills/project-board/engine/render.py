@@ -173,12 +173,14 @@ def write(found, page, record, facts, timeout=None):
     days = _prune_days(site, today)
     meta = dict(page.get("meta") if isinstance(page.get("meta"), dict) else {})
     meta.update({"slug": found.slug, "snapshot": False, "days": days})
-    meta.setdefault("project", found.name)
+    if not meta.get("project"):
+        meta["project"] = found.name
     meta.setdefault("generated", P.now())
     meta.setdefault("recordAt", None)
     meta.setdefault("recordBehind", None)
     meta.setdefault("sources", [])
     meta.setdefault("deniedDocs", 0)
+    page["meta"] = meta
     data = {key: page[key] if key in page else [] for key in ARRAYS}
     data["meta"] = meta
     data["changes"] = page.get("changes") if isinstance(page.get("changes"), list) else []
@@ -186,11 +188,23 @@ def write(found, page, record, facts, timeout=None):
     settings = record.get("board.json") if isinstance(record, dict) and isinstance(record.get("board.json"), dict) else {}
     deny = settings.get("denyPaths") if isinstance(settings, dict) else None
     doc_risks = list(_write_docs(found, page, facts, markdown, site, deny=deny, timeout=_left(deadline)))
-    hidden_docs = {label for what, why, label in doc_risks if what == "A document is hidden" and label}
-    if hidden_docs and isinstance(page.get("docs"), list):
-        page["docs"] = [doc for doc in page["docs"] if not (isinstance(doc, dict) and doc.get("id") in hidden_docs)]
+    doc_paths = {str(doc.get("id")): str(doc.get("path") or doc.get("title") or doc.get("id"))
+                 for doc in (page.get("docs") if isinstance(page.get("docs"), list) else [])
+                 if isinstance(doc, dict) and doc.get("id")}
+    hidden_ids = [label for what, why, label in doc_risks if what == "A document is hidden" and label]
+    if hidden_ids:
+        hidden = set(hidden_ids)
+        if isinstance(page.get("docs"), list):
+            page["docs"] = [doc for doc in page["docs"] if not (isinstance(doc, dict) and doc.get("id") in hidden)]
+        paths = [doc_paths.get(doc_id) or doc_id for doc_id in hidden_ids]
+        if len(paths) == 1:
+            _add_risk(page, "A document is hidden", paths[0])
+        else:
+            why = ", ".join(paths[:5]) + (" and %d more" % (len(paths) - 5) if len(paths) > 5 else "")
+            _add_risk(page, "%d documents are hidden because they look like they hold a secret" % len(paths), why)
     for what, why, label in doc_risks:
-        _add_risk(page, what, why, label)
+        if what != "A document is hidden":
+            _add_risk(page, what, why, label)
     data["docs"] = page["docs"] if isinstance(page.get("docs"), list) else []
     data["risks"] = page.get("risks") if isinstance(page.get("risks"), list) else []
     _left(deadline)

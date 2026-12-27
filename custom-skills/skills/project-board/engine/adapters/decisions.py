@@ -5,6 +5,10 @@ NAME, EVERY = "decisions", 600
 _DATE = re.compile(r"\b(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?)\b")
 _QUOTES = (re.compile(r'"([^"]+)"'), re.compile(r"\u201c([^\u201d]+)\u201d"), re.compile(r"\u00ab([^\u00bb]+)\u00bb"))
 _STATUS_WORDS = re.compile(r"(?i)\b(decided|accepted)\b")
+_ROW_STATUS = re.compile(r"(?i)\b(?:open|rejected|waiting)\b")
+_ID_CELL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
+_ID_NAMES = {"id", "key", "ref", "code", "#", "no", "number", "num"}
+_ASK_NAMES = {"decision", "decided", "choice", "what", "question", "item", "title", "ask", "description", "topic", "rule"}
 
 def _board_value(settings, key, default=None):
     if isinstance(settings, dict):
@@ -103,12 +107,10 @@ def _table_rows(entry, text, used, updated):
     path = entry["path"]
     stem = os.path.basename(path)[:-3]
     rows = []
-    id_names = {"id", "key", "ref", "code", "#", "no", "number", "num"}
-    ask_names = {"decision", "decided", "choice", "what", "question", "item", "title", "ask", "description", "topic", "rule"}
     for table in mdtext.tables(text):
         header = [mdtext.collapse(mdtext.strip_marks(cell)).lower() for cell in table["header"]]
-        id_idx = next((i for i, h in enumerate(header) if h in id_names), None)
-        ask_idx = next((i for i, h in enumerate(header) if h in ask_names), None)
+        id_idx = next((i for i, h in enumerate(header) if h in _ID_NAMES), None)
+        ask_idx = next((i for i, h in enumerate(header) if h in _ASK_NAMES), None)
         for number, cells in enumerate(table["rows"], 1):
             if not any(_STATUS_WORDS.search(mdtext.strip_marks(cell)) for cell in cells):
                 continue
@@ -146,6 +148,85 @@ def _table_rows(entry, text, used, updated):
                          "path": path, "ref": entry.get("ref"), "blob": entry.get("blob"), "updated": updated})
     return rows
 
+def _configured_settings(settings):
+    raw = _board_value(settings, "files", [])
+    out = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            ref, path = item.get("ref"), item.get("path")
+            if not isinstance(ref, str) or not ref.strip() or not isinstance(path, str) or not path.strip():
+                continue
+            at = item.get("at")
+            at = at.strip() if isinstance(at, str) and at.strip() else None
+            out.append({"ref": ref.strip(), "path": path.strip(), "all": bool(item.get("all")), "at": at})
+    return out
+
+def _configured_entries(project, specs, tree, deny):
+    cache, entries, seen = {}, [], set()
+    for spec in specs:
+        path, ref = spec["path"], spec["ref"]
+        if safe.denied(path, deny) or (ref, path) in seen:
+            continue
+        if ref not in cache:
+            sha = tree.sha(ref)
+            mapping = {}
+            if sha:
+                for entry in mdtext.ls_tree(project, sha):
+                    if (entry.get("type") == "blob" and str(entry.get("mode") or "").startswith("100")
+                            and entry.get("mode") != "120000"):
+                        mapping[entry["path"]] = entry
+            cache[ref] = mapping
+        entry = cache[ref].get(path)
+        if not entry or mdtext.skip_path(path):
+            continue
+        seen.add((ref, path))
+        entries.append(dict(entry, ref=ref, spec=spec))
+    return entries
+
+def _same_day(found, wanted):
+    return str(found)[:10] == str(wanted)[:10]
+
+def _all_rows(entry, text, used, updated, spec):
+    path = entry["path"]
+    stem = os.path.basename(path)[:-3]
+    configured_at = spec.get("at")
+    rows = []
+    for table in mdtext.tables(text):
+        header = [mdtext.collapse(mdtext.strip_marks(cell)).lower() for cell in table["header"]]
+        ask_idx = next((i for i, h in enumerate(header) if h in _ASK_NAMES), None)
+        for cells in table["rows"]:
+            first = mdtext.collapse(mdtext.strip_marks(cells[0])) if cells else ""
+            if not first or not _ID_CELL.fullmatch(first):
+                continue
+            plain_cells = [mdtext.strip_marks(cell) for cell in cells]
+            if any(_ROW_STATUS.search(cell) for cell in plain_cells):
+                continue
+            dates = [_norm_date(hit.group(1)) for cell in plain_cells for hit in _DATE.finditer(cell)]
+            if configured_at and any(not _same_day(found, configured_at) for found in dates):
+                continue
+            at = configured_at or (dates[0] if dates else None)
+            ask = ""
+            if ask_idx is not None and ask_idx < len(cells):
+                ask = mdtext.collapse(mdtext.strip_marks(cells[ask_idx]))
+            if not ask:
+                choices = []
+                for i, cell in enumerate(cells):
+                    if i == 0:
+                        continue
+                    value = mdtext.collapse(mdtext.strip_marks(cell))
+                    if not value or _STATUS_WORDS.search(value) or _ROW_STATUS.search(value):
+                        continue
+                    if _DATE.fullmatch(value) or _quoted([cell]) == value:
+                        continue
+                    choices.append((len(value), value))
+                ask = max(choices)[1] if choices else first
+            rows.append({"id": _unique("%s:%s" % (stem, first), used), "ask": ask, "words": _quoted(cells),
+                         "at": at, "label": path, "url": None, "path": path, "ref": entry.get("ref"),
+                         "blob": entry.get("blob"), "updated": updated})
+    return rows
+
 def _candidates(tree):
     mapping = tree()
     adr, table = [], []
@@ -158,15 +239,22 @@ def _candidates(tree):
     return adr, table
 
 def detect(project, settings):
-    adr, table = _candidates(mdtext.Tree(project, settings))
     deny = _board_value(settings, "denyPaths", []) or []
+    tree = mdtext.Tree(project, settings)
+    if _configured_entries(project, _configured_settings(settings), tree, deny):
+        return True
+    adr, table = _candidates(tree)
     return any(not safe.denied(e["path"], deny) for e in adr + table)
 
 def collect(project, settings, before):
     deny = _board_value(settings, "denyPaths", []) or []
     tree = mdtext.Tree(project, settings)
+    configured = _configured_entries(project, _configured_settings(settings), tree, deny)
+    conf_keys = {(e.get("ref"), e["path"]) for e in configured}
     adr, table = _candidates(tree)
-    wanted = [e for e in adr + table if not safe.denied(e["path"], deny)]
+    adr = [e for e in adr if not safe.denied(e["path"], deny) and (e.get("ref"), e["path"]) not in conf_keys]
+    table = [e for e in table if not safe.denied(e["path"], deny) and (e.get("ref"), e["path"]) not in conf_keys]
+    wanted = configured + adr + table
     blobs = tree.blobs(wanted)
     used, decided, times = set(), [], {}
     for entry in wanted:
@@ -174,9 +262,23 @@ def collect(project, settings, before):
         if text is None: continue
         if entry["ref"] not in times: times[entry["ref"]] = tree.commits(entry["ref"])
         updated = times[entry["ref"]].get(entry["path"])
-        if entry in adr:
-            decided.append(_adr_row(entry, text, used, updated))
-        if entry in table:
-            decided.extend(_table_rows(entry, text, used, updated))
+        spec = entry.get("spec")
+        if isinstance(spec, dict):
+            if spec.get("all"):
+                decided.extend(_all_rows(entry, text, used, updated, spec))
+            elif _adr_path(entry["path"]):
+                decided.append(_adr_row(entry, text, used, updated))
+            else:
+                rows = _table_rows(entry, text, used, updated)
+                if spec.get("at"):
+                    for row in rows:
+                        if not row.get("at"):
+                            row["at"] = spec["at"]
+                decided.extend(rows)
+        else:
+            if entry in adr:
+                decided.append(_adr_row(entry, text, used, updated))
+            if entry in table:
+                decided.extend(_table_rows(entry, text, used, updated))
     decided.sort(key=lambda row: row.get("at") or "", reverse=True)
     return {"decided": decided}

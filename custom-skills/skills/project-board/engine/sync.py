@@ -1,5 +1,5 @@
 """One refresh of a project: lock, inbox, exchange, adapters, build, changes, render, ring."""
-import fcntl, json, os, subprocess, sys, time
+import dataclasses, fcntl, json, os, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
 from . import VERSION, project as P, sync_clean, sync_inbox, sync_sources
 
@@ -180,6 +180,10 @@ def _round(found, by, force, deadline, from_timer):
     checks = checks if isinstance(checks, dict) else {}
     facts = {name: source["facts"] for name, source in active.items()}
     facts["_checks"] = {key: value.get("at") for key, value in checks.items() if isinstance(value, dict)}
+    saved_project = P.read_json(os.path.join(found.home, "projects", found.id + ".json"), None)
+    added = saved_project.get("addedAt") if isinstance(saved_project, dict) else None
+    if isinstance(added, str) and added:
+        facts["_registeredAt"] = added
     sources = {n: {"at": s.get("at"), "ok": s.get("ok", True), "note": s.get("note", "")} for n, s in active.items()}
     before = P.read_json(os.path.join(found.state_dir, "previous.json"), None)
     if before is not None:
@@ -207,9 +211,11 @@ def _round(found, by, force, deadline, from_timer):
         stopped = stopped or "all sources failed"
     if stopped is None and not from_timer: stopped = _timer_stopped(found, now_text)
     remaining = deadline - time.monotonic()
+    board_name = board.get("name") if isinstance(board, dict) and isinstance(board.get("name"), str) and board.get("name").strip() else None
+    message_found = dataclasses.replace(found, name=board_name) if board_name and board_name != found.name else found
     try:
         from . import ring
-        ring.ring(found, page.get("waiting") if isinstance(page.get("waiting"), list) else [], stopped,
+        ring.ring(message_found, page.get("waiting") if isinstance(page.get("waiting"), list) else [], stopped,
                   timeout=max(1.0, remaining) if remaining > 0 else 1.0)
     except Exception: pass
     meta = page.get("meta") if isinstance(page.get("meta"), dict) else {}

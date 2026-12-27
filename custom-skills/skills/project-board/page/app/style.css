@@ -56,6 +56,7 @@ main { padding-block: 1.5rem 3rem; }
 .row:hover > .row-main { text-decoration: underline; text-decoration-thickness: 1px; }
 .row-main .st-state, .facts .st-state { display: inline; color: inherit; font-size: inherit; }
 .row-sub { display: block; color: var(--quiet); font-size: .9375rem; }
+[data-page="home"] .row-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .miss { color: var(--quiet); text-decoration: underline dashed; text-underline-offset: .2em; } .plain { text-decoration: none; }
 .bad { color: var(--bad); }
 .empty, .more { padding-block: .7rem; color: var(--quiet); }

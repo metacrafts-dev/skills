@@ -132,10 +132,10 @@ class RenderTest(BoardTest):
         self.assertEqual(guesses[0]["title"], render.HIDDEN)
         risks = read_assign(os.path.join(root, "data", "risks.js"), "risks")
         self.assertTrue(any(r["what"] == "A text was hidden" for r in risks))
-        self.assertTrue(any(r["what"] == "A document is hidden" for r in risks))
+        self.assertTrue(any(r["what"] == "2 documents are hidden because they look like they hold a secret" for r in risks))
         self.assertFalse(os.path.exists(os.path.join(root, "data", "docs", "leak.js")))
         self.assertFalse(os.path.exists(os.path.join(root, "data", "docs", "how-to-run.js")))
-        self.assertTrue(any(r["what"] == "A document is hidden" for r in result["risks"]))
+        self.assertTrue(any(r["what"] == "2 documents are hidden because they look like they hold a secret" for r in result["risks"]))
 
     def test_pages_copied_when_version_changes(self):
         repo = self.repo()

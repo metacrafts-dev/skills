@@ -181,6 +181,17 @@ class Store:
             return None
         return self._ok(["rev-list", "-1", "--before=%s" % time, commit]).strip() or None
 
+    def committed_at(self, path):
+        """When the newest commit that touched one path of the record was written; None when there is none."""
+        commit = self.head()
+        if not commit:
+            return None
+        try:
+            out = self._ok(["log", "-1", "--format=%cI", commit, "--", record_path(path)])
+        except project.GitError:
+            return None
+        return out.strip() or None
+
     def filed(self, entry_id):
         """Does one of the last 300 commits of the record branch carry the trailer "Request: <id>"?"""
         commit = self.head()

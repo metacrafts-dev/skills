@@ -6,7 +6,7 @@ import unicodedata
 from collections import Counter
 
 HIDDEN = "[hidden: looks like a secret]"
-RULES = 1
+RULES = 2
 
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _GITHUB = re.compile(r"\b(?:ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})\b")
@@ -21,7 +21,6 @@ _QUOTED_KEY = re.compile(
         \s*[:=]\s*(["'])([^"'\n]{8,})\2""")
 _URL_LOGIN = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[^\s]+")
 _AUTH = re.compile(r"(?i)\bAuthorization\s*:\s*(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})")
-_SECRET_COLS = {"password", "passwd", "secret", "token", "api key", "key"}
 _PLACEHOLDER = (
     re.compile(r"^sha256:[0-9a-fA-F]{64}$"),
     re.compile(r"^[0-9a-fA-F]{7,40}$"),
@@ -46,6 +45,27 @@ def _ordinary(value):
     if not value or set(value) <= {"*"}:
         return True
     return any(pattern.match(value) for pattern in _PLACEHOLDER)
+
+
+def _strict_secret(value):
+    """A value that looks like a random secret: long, dense, no spaces, not a word, placeholder or path."""
+    value = str(value or "").strip().strip("`")
+    if len(value) < 16 or any(ch.isspace() for ch in value):
+        return False
+    if not re.search(r"[A-Za-z]", value) or not re.search(r"[0-9]", value):
+        return False
+    if _entropy(value) < 3.5 or _ordinary(value):
+        return False
+    if any(ch in value for ch in "<>$*{}'\"") or "..." in value:
+        return False
+    if any(ch in value for ch in "/\\") or value.startswith((".", "~")) or re.match(r"^[A-Za-z]:", value):
+        return False
+    digits = len(re.findall(r"[0-9]", value))
+    if digits < 3 and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)+", value):
+        return False
+    if digits < 3 and (re.search(r"[a-z][A-Z]", value) or re.match(r"^[A-Z][a-z]+[A-Z]", value)):
+        return False
+    return True
 
 
 def _table_cells(line):
@@ -74,21 +94,13 @@ def _table_secret(text):
     for index in range(len(lines) - 1):
         if "|" not in lines[index] or "|" not in lines[index + 1]:
             continue
-        header = [re.sub(r"[\s_-]+", " ", cell.strip().lower()) for cell in _table_cells(lines[index])]
         if not _is_separator(_table_cells(lines[index + 1])):
-            continue
-        columns = [i for i, name in enumerate(header) if name in _SECRET_COLS]
-        if not columns:
             continue
         row = index + 2
         while row < len(lines) and "|" in lines[row] and lines[row].strip():
-            cells = _table_cells(lines[row])
-            for col in columns:
-                if col >= len(cells):
-                    continue
-                value = re.sub(r"[*`]", "", cells[col]).strip()
-                if (len(value) >= 12 and not any(ch.isspace() for ch in value)
-                        and _entropy(value) >= 3.0 and not _ordinary(value)):
+            for cell in _table_cells(lines[row]):
+                value = re.sub(r"[*`]", "", cell).strip()
+                if _strict_secret(value):
                     return "table credential"
             row += 1
     return None
@@ -119,11 +131,11 @@ def looks_secret(text):
             return "authorization header"
     for match in _QUOTED_KEY.finditer(text):
         value = match.group(3)
-        if not _ordinary(value) and _entropy(value) >= 3.0:
+        if _strict_secret(value):
             return "quoted credential"
     for match in _CREDENTIAL.finditer(text):
         value = match.group(1)
-        if _entropy(value) >= 3.5 and not _ordinary(value):
+        if _strict_secret(value):
             return "credential"
     table = _table_secret(text)
     if table:

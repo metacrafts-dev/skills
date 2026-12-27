@@ -151,7 +151,7 @@ def ring(found, waiting, stopped, timeout=None):
         qid = str(row.get("id"))
         asked = row.get("asked") or row.get("at")
         current[qid] = asked
-        later = bool(row.get("later"))
+        later = bool(row.get("later")) and not row.get("urgent")
         entry = state["questions"].get(qid)
         if entry is None or entry.get("asked") != asked:
             state["questions"][qid] = {"asked": asked, "done": bool(first and not later), "tries": 0}
@@ -175,14 +175,16 @@ def ring(found, waiting, stopped, timeout=None):
     if cfg is None:
         project_mod.write_json(path, state)
         return "no ring settings"
-    pending = []
-    for qid in sorted(state["questions"]):
-        entry = state["questions"][qid]
-        if entry.get("done") or entry.get("tries", 0) >= MAX_ATTEMPTS:
+    pending, seen = [], set()
+    for row in rows:
+        qid = str(row.get("id"))
+        entry = state["questions"].get(qid)
+        if qid in seen or entry is None or entry.get("done") or entry.get("tries", 0) >= MAX_ATTEMPTS:
             continue
-        row = next((item for item in rows if str(item.get("id")) == qid), None)
-        if row is not None and not row.get("later"):
-            pending.append(row)
+        if row.get("later") and not row.get("urgent"):
+            continue
+        seen.add(qid)
+        pending.append(row)
     sent = 0
     failed = False
     if pending:

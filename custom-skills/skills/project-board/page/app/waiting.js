@@ -13,7 +13,7 @@
   function twoLine(main, sub) { return el('div', { class: 'row' }, el('span', { class: 'row-main' }, main), el('span', { class: 'row-sub' }, sub)); }
   function hash() { try { return decodeURIComponent(window.location.hash.slice(1)); } catch (e) { return ''; } }
 
-  function isLater(item) { return !!(item && item.later); }
+  function isLater(item) { return !!(item && item.later && !item.urgent); }
 
   function headline(root) {
     var all = B.waiting || [], later = all.filter(isLater), n = all.length - later.length;

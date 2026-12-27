@@ -133,14 +133,14 @@ class Risks(base.BoardTest):
         sources = {"github": {"at": NOW, "ok": False, "note": "no token"}, "git": {"at": NOW, "ok": True, "note": None}}
         self.assertEqual([(r["what"], r["why"]) for r in page_of(record, facts(github=gh), sources)["risks"]], [
             ("A question may be answered already", "question q: Ticket #12 is closed."),
-            ("Could not read github", "no token"),
+            ("Could not read GitHub", "no token"),
             ("A part needs a part that is not in the record", "A names ghost"),
             ("Ticket #7 is named by two parts", "A and B")])
 
     def test_an_adapter_that_is_switched_on_but_gives_nothing_is_a_risk(self):
         board = {"board.json": {"projectBoard": 1, "name": "Demo", "adapters": {"lists": {"on": True}, "reports": {"on": False}}}}
         page = page_of(board, facts())
-        self.assertEqual([(r["what"], r["why"]) for r in page["risks"]], [("Could not read lists", "no facts")])
+        self.assertEqual([(r["what"], r["why"]) for r in page["risks"]], [("Could not read checklists", "no facts")])
         notes = {s["name"]: s["note"] for s in page["meta"]["sources"]}
         self.assertEqual((notes["lists"], notes["reports"], notes["git"]), ("no facts", "switched off in the record", None))
 

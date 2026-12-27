@@ -60,7 +60,6 @@ window.BOARD = window.BOARD || {};
 
   function paintChrome() {
     var m = B.meta || {}, fresh = document.querySelector('[data-fresh]'), facts = document.querySelector('[data-facts]');
-    var src = document.querySelector('[data-sources]'), bad = (m.sources || []).filter(function (s) { return s && s.ok === false; });
     var gen = Date.parse(m.generated), age = isNaN(gen) ? null : Date.now() - gen;
     if (fresh) {
       fresh.textContent = '';
@@ -82,12 +81,7 @@ window.BOARD = window.BOARD || {};
       if (m.recordBehind && m.recordBehind.what) out += ' The record is behind: ' + sentence(m.recordBehind.what);
       facts.textContent = out;
     }
-    if (src) {
-      src.textContent = ''; src.hidden = !bad.length;
-      bad.forEach(function (s) {
-        src.appendChild(B.el('span', { class: 'srcmiss' }, 'Missing since ' + (B.clock(s.at) || 'an unknown time') + ': ' + (s.name || 'source') + (s.note ? ' (' + s.note + ')' : '') + '. '));
-      });
-    }
+    B.paintSources();
     drawDays();
   }
   B.paintChrome = paintChrome;
