@@ -152,6 +152,11 @@ class BoardTest(unittest.TestCase):
             self._git(repo, "worktree", "add", "-q", "-b", branch, path)
         return path
 
+    def systemctl_calls(self, words):
+        """How often dry.log shows systemctl with that many words; everybody but root adds --user."""
+        with open(os.path.join(self.home, "dry.log"), encoding="utf-8") as handle:
+            return handle.read().count("systemctl %d" % (words + (os.geteuid() != 0)))
+
     def board(self, *args, cwd=None, input=None):
         if cwd is None:
             cwd = self.root

@@ -29,11 +29,11 @@ class JoinedFlowTest(JoinedTest):
         before = self.worktree_state()
         first = setup.run(repo)
         for text in ("made the board branch", "made the project registration", "made the board link", "made the timer", "made the first refresh"):
-            self.assertIn(text, first)
+            self.assertTrue(any(line.startswith(text) for line in first), first)
         second = setup.run(self.trees[2])
         for text in ("already there: the board branch", "already there: the project registration", "already there: the board link",
                      "already there: the timer", "already there: the page"):
-            self.assertIn(text, second)
+            self.assertTrue(any(line.startswith(text) for line in second), second)
         found = P.find(repo)
 
         def ok(args, stdin=None, cwd=None):

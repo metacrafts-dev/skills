@@ -66,8 +66,7 @@ class SetupTest(BoardTest):
         self.assertEqual(info["version"], VERSION)
         self.assertEqual(os.path.realpath(info["path"]), os.path.realpath(installed))
         self.assertIn(info["timer"], ("system", "user"))
-        log = read_text(os.path.join(self.home, "dry.log"))
-        self.assertEqual(log.count("systemctl 3"), 1)
+        self.assertEqual(self.systemctl_calls(3), 1)
         note = read_text(os.path.join(SKILL_ROOT, "forms", "note.md")).strip()
         write_text(os.path.join(repo, "AGENTS.md"), "# Agents\n\n" + note + "\n")
         write_text(os.path.join(repo, "CLAUDE.md"), "# Claude\n")
@@ -79,7 +78,7 @@ class SetupTest(BoardTest):
         with mock.patch.object(sync, "sync", side_effect=fake_sync):
             third = setup.run(repo)
         self.assertIn("already there: the note in CLAUDE.md", "\n".join(third))
-        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("systemctl 3"), 1)
+        self.assertEqual(self.systemctl_calls(3), 1)
 
     def test_note_says_merged_and_an_older_wording_still_counts_as_there(self):
         note = read_text(os.path.join(SKILL_ROOT, "forms", "note.md"))
@@ -128,8 +127,7 @@ class SetupTest(BoardTest):
         self.assertEqual(len([n for n in os.listdir(folder) if n.endswith(".json")]), 1)
         self.assertTrue(os.path.islink(os.path.join(self.bin, "board")))
         self.assertEqual(sorted(os.listdir(self.units)), sorted([timer.SERVICE, timer.TIMER]))
-        log = read_text(os.path.join(self.home, "dry.log"))
-        self.assertEqual(log.count("systemctl 3"), 1)
+        self.assertEqual(self.systemctl_calls(3), 1)
 
     def test_setup_in_second_worktree_says_already_there(self):
         repo = self.repo()
@@ -173,10 +171,9 @@ class SetupTest(BoardTest):
         self.assertIn("OnBootSec=1min", clock)
         self.assertIn("OnUnitActiveSec=2min", clock)
         self.assertIn("AccuracySec=15s", clock)
-        before = read_text(os.path.join(self.home, "dry.log"))
-        self.assertEqual(timer.install(), "already there: the timer")
-        after = read_text(os.path.join(self.home, "dry.log"))
-        self.assertEqual(after.count("systemctl 3"), before.count("systemctl 3"))
+        before = self.systemctl_calls(3)
+        self.assertTrue(timer.install().startswith("already there: the timer"))
+        self.assertEqual(self.systemctl_calls(3), before)
         with mock.patch.object(timer.os, "geteuid", return_value=1000):
             line = timer.install()
         self.assertTrue(line.startswith("already there: the timer"), line)

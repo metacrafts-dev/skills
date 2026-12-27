@@ -238,7 +238,7 @@ class SeamTest(BoardTest):
         unit = read_text(os.path.join(self.units, timer.SERVICE))
         self.assertTrue(unit.startswith("# project-board %s\n" % VERSION))
         self.assertIn("Environment=HOME=%s PATH=%s:%s" % (self.user_home, self.bin, timer.BASE_PATH), unit)
-        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("systemctl 1"), 1)
+        self.assertEqual(self.systemctl_calls(1), 1)
         with mock.patch.object(timer.shutil, "which", lambda tool: "/opt/tools/%s" % tool):
             path = timer._fixed_path("/opt/bin")
         self.assertEqual(path, "/opt/bin:%s:/opt/tools" % timer.BASE_PATH)
