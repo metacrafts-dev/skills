@@ -7,6 +7,10 @@ from collections import Counter
 
 HIDDEN = "[hidden: looks like a secret]"
 RULES = 3
+PIECE = 4000
+OVERLAP = 300
+MAX_TEXT = 64 * 1024
+TOO_LONG = "too long"
 
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _GITHUB = re.compile(r"\b(?:ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})\b")
@@ -14,12 +18,12 @@ _SK = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}")
 _AWS = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
 _SLACK = re.compile(r"\bxox[bap]-[A-Za-z0-9-]{6,}\b")
 _TELEGRAM = re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{20,}\b")
-_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}")
+_JWT = re.compile(r"(?<!\w)eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}")
 _CREDENTIAL = re.compile(r"(?i)(?:password|passwd|token|secret|api_key)\s*[:=]\s*(\S{16,})")
 _QUOTED_KEY = re.compile(
     r"""(?ix)(["'])(?:password|passwd|token|secret|api[_-]?key|apikey|access[_-]?key|auth[_-]?token)\1
         \s*[:=]\s*(["'])([^"'\n]{8,})\2""")
-_URL_LOGIN = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'\"\x60()\[\]{}<>]+:[^/\s@'\"\x60()\[\]{}<>+]+@[^\s]+")
+_URL_LOGIN = re.compile(r"(?<!\w)[A-Za-z][A-Za-z0-9+.-]{0,30}://[^/\s:@'\"\x60()\[\]{}<>]+:[^/\s@'\"\x60()\[\]{}<>+]+@[^\s]+")
 _AUTH = re.compile(r"(?i)\bAuthorization\s*:\s*(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})")
 _PLACEHOLDER = (
     re.compile(r"^sha256:[0-9a-fA-F]{64}$"),
@@ -126,61 +130,88 @@ def _ordinary_cell(value):
                (_LINK_CELL, _COMMIT_CELL, _VERSION_CELL, _DATE_CELL, _TICKET_CELL, _FILE_LINE_CELL))
 
 
-def _table_secret(text):
-    lines = text.splitlines()
-    for index in range(len(lines) - 1):
-        if "|" not in lines[index] or "|" not in lines[index + 1]:
+def _table_secret(lines):
+    in_table, columns, pending = False, None, None
+    for line in lines:
+        if in_table:
+            if "|" not in line or not line.strip():
+                in_table = False
+                pending = line if ("|" in line and line.strip()) else None
+                continue
+            if columns and any(columns):
+                for position, cell in enumerate(_table_cells(line)):
+                    if position >= len(columns) or not columns[position]:
+                        continue
+                    value = re.sub(r"[*`]", "", cell).strip()
+                    if not _ordinary_cell(value) and _strict_secret(value):
+                        return "table credential"
             continue
-        if not _is_separator(_table_cells(lines[index + 1])):
+        if pending is not None and "|" in line and _is_separator(_table_cells(line)):
+            columns = [_credential_column(cell) for cell in _table_cells(pending)]
+            in_table, pending = True, None
             continue
-        credential = [_credential_column(cell) for cell in _table_cells(lines[index])]
-        row = index + 2
-        while row < len(lines) and "|" in lines[row] and lines[row].strip():
-            for position, cell in enumerate(_table_cells(lines[row])):
-                if position >= len(credential) or not credential[position]:
-                    continue
-                value = re.sub(r"[*`]", "", cell).strip()
-                if not _ordinary_cell(value) and _strict_secret(value):
-                    return "table credential"
-            row += 1
+        pending = line if ("|" in line and line.strip()) else None
     return None
+
+
+def _pieces(lines, size=PIECE, overlap=OVERLAP):
+    buf, used = [], 0
+    for line in lines:
+        if len(line) > size:
+            if buf:
+                yield "\n".join(buf); buf, used = [], 0
+            start, step = 0, size - overlap
+            while True:
+                yield line[start:start + size]
+                if start + size >= len(line):
+                    break
+                start += step
+        else:
+            add = len(line) + (1 if buf else 0)
+            if buf and used + add > size:
+                yield "\n".join(buf); buf, used = [], 0
+                add = len(line)
+            buf.append(line); used += add
+    if buf:
+        yield "\n".join(buf)
+
+
+def _first(pattern, pieces, validate=None, group=0):
+    for piece in pieces:
+        for match in pattern.finditer(piece):
+            value = match.group(group)
+            if validate is None or validate(value):
+                return True
+    return False
 
 
 def looks_secret(text):
     if not isinstance(text, str) or not text:
         return None
-    if _PRIVATE_KEY.search(text):
-        return "private key header"
-    if _GITHUB.search(text):
-        return "github token"
-    if _SK.search(text):
-        return "sk- token"
-    if _AWS.search(text):
-        return "aws key"
-    if _SLACK.search(text):
-        return "slack token"
-    if _TELEGRAM.search(text):
-        return "telegram token"
-    if _JWT.search(text):
-        return "jwt"
-    if _URL_LOGIN.search(text):
-        return "url credentials"
-    for match in _AUTH.finditer(text):
-        value = match.group(1)
-        if not _ordinary(value) and _entropy(value) >= 2.5:
-            return "authorization header"
-    for match in _QUOTED_KEY.finditer(text):
-        value = match.group(3)
-        if _strict_secret(value):
-            return "quoted credential"
-    for match in _CREDENTIAL.finditer(text):
-        value = match.group(1)
-        if _strict_secret(value):
-            return "credential"
-    table = _table_secret(text)
+    lines = text.split("\n")
+    pieces = list(_pieces(lines))
+    for pattern, name in ((_PRIVATE_KEY, "private key header"), (_GITHUB, "github token"),
+                          (_SK, "sk- token"), (_AWS, "aws key"), (_SLACK, "slack token"),
+                          (_TELEGRAM, "telegram token"), (_JWT, "jwt"), (_URL_LOGIN, "url credentials")):
+        if _first(pattern, pieces):
+            return name
+    if _first(_AUTH, pieces, lambda value: not _ordinary(value) and _entropy(value) >= 2.5, 1):
+        return "authorization header"
+    if _first(_QUOTED_KEY, pieces, _strict_secret, 3):
+        return "quoted credential"
+    if _first(_CREDENTIAL, pieces, _strict_secret, 1):
+        return "credential"
+    table = _table_secret(lines)
     if table:
         return table
     return None
+
+
+def _cut(value, hits):
+    if len(value) > MAX_TEXT:
+        hits.append(TOO_LONG)
+        return value[:MAX_TEXT]
+    return value
 
 
 def clean(obj):
@@ -193,7 +224,7 @@ def clean(obj):
             if name:
                 hits.append(name)
                 return HIDDEN
-            return value
+            return _cut(value, hits)
         if isinstance(value, list):
             return [walk(item) for item in value]
         if isinstance(value, tuple):
@@ -206,6 +237,8 @@ def clean(obj):
                     if name:
                         hits.append(name)
                         key = HIDDEN
+                    else:
+                        key = _cut(key, hits)
                 out[key] = walk(item)
             return out
         return value
