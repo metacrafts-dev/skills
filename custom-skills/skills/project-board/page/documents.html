@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en" data-page="documents">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src 'self' data:; font-src 'self' file:; base-uri 'none'; form-action 'none'">
+<title>Documents · project board</title>
+<link rel="stylesheet" href="app/style.css">
+<script src="app/core.js"></script>
+</head>
+<body>
+<a class="skip" href="#main" rel="noopener noreferrer">Skip to content</a>
+<header class="head">
+  <div class="wrap">
+    <div class="bar">
+      <a class="project" href="index.html" rel="noopener noreferrer" data-project>Project board</a>
+      <nav class="nav" aria-label="Pages">
+        <a href="index.html" rel="noopener noreferrer">Home</a>
+        <a href="decisions.html" rel="noopener noreferrer">Decisions</a>
+        <a href="roadmap.html" rel="noopener noreferrer">Roadmap</a>
+        <a href="documents.html" rel="noopener noreferrer" aria-current="page">Documents</a>
+      </nav>
+      <button class="toggle" type="button" data-theme-toggle>Dark theme</button>
+    </div>
+    <p class="fresh" data-fresh></p>
+    <p class="missing" data-missing hidden></p>
+  </div>
+</header>
+<main id="main" class="wrap">
+  <h1 class="page-title">Documents</h1>
+  <div class="docs">
+    <div class="doc-side">
+      <p class="field-row"><label class="lab" for="doc-search">Search</label><input class="field" id="doc-search" type="search" data-search></p>
+      <div data-doclist></div>
+    </div>
+    <section class="reader" data-reader tabindex="-1" aria-label="Document"></section>
+  </div>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <p data-facts></p>
+    <p data-sources hidden></p>
+  </div>
+</footer>
+<script src="lib/markdown-it.min.js"></script>
+<script src="app/documents.js"></script>
+</body>
+</html>

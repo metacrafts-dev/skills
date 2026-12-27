@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en" data-page="home">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; img-src 'self' data:; font-src 'self' file:; base-uri 'none'; form-action 'none'">
+<title>Home · project board</title>
+<link rel="stylesheet" href="app/style.css">
+<script src="app/core.js"></script>
+</head>
+<body>
+<a class="skip" href="#main" rel="noopener noreferrer">Skip to content</a>
+<header class="head">
+  <div class="wrap">
+    <div class="bar">
+      <a class="project" href="index.html" rel="noopener noreferrer" data-project>Project board</a>
+      <nav class="nav" aria-label="Pages">
+        <a href="index.html" rel="noopener noreferrer" aria-current="page">Home</a>
+        <a href="decisions.html" rel="noopener noreferrer">Decisions</a>
+        <a href="roadmap.html" rel="noopener noreferrer">Roadmap</a>
+        <a href="documents.html" rel="noopener noreferrer">Documents</a>
+      </nav>
+      <button class="toggle" type="button" data-theme-toggle>Dark theme</button>
+    </div>
+    <p class="fresh" data-fresh></p>
+    <p class="missing" data-missing hidden></p>
+  </div>
+</header>
+<main id="main" class="wrap">
+  <h1 class="big"><span data-big-needs></span> <span data-big-next></span></h1>
+  <section aria-labelledby="needs">
+    <h2 class="t need" id="needs">Needs you</h2>
+    <div class="rows" data-needs></div>
+  </section>
+  <section aria-labelledby="now">
+    <h2 class="t" id="now">Happening now</h2>
+    <div class="rows" data-now></div>
+  </section>
+  <section aria-labelledby="next">
+    <h2 class="t" id="next">Comes next</h2>
+    <div data-next></div>
+  </section>
+  <details class="side" data-changes>
+    <summary>Changed since your last visit</summary>
+  </details>
+  <details class="side" data-risks>
+    <summary>Risks and doubts</summary>
+  </details>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <p data-facts></p>
+    <p data-sources hidden></p>
+  </div>
+</footer>
+<script src="app/waiting.js"></script>
+<script src="app/now.js"></script>
+<script src="app/next.js"></script>
+<script src="app/changes.js"></script>
+</body>
+</html>
