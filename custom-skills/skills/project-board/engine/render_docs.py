@@ -3,7 +3,7 @@ import hashlib, json, os, re, stat, time
 from . import filecap as F, project as P, safe
 
 ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}$")
-MERMAID = re.compile(r"(?:\x60{3,}|~{3,})\s*mermaid\b", re.I)
+MERMAID = re.compile(r"(?:\x60{3}|~{3})\s*mermaid\b", re.I)
 STATE, RULES_STATE = "docs.json", "docs.rules.json"
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SiteError = F.SiteError

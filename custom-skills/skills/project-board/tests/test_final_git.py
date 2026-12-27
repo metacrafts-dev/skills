@@ -133,6 +133,22 @@ class PushAddressTest(BoardTest):
         for remote in (first, second):
             self.assertEqual(self._git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/board").strip(), "")
 
+    def test_an_insteadof_rule_with_an_empty_value_is_refused_and_pushes_nowhere(self):
+        repo = self.repo()
+        found = project.find(repo)
+        project.register(found, "tester")
+        store = store_mod.Store(found)
+        store.create(settings())
+        origin = self._git(repo, "remote", "get-url", "origin").strip()
+        second = bare(self, "empty-second")
+        self._git(repo, "config", "url.%s.insteadOf" % second, "")
+        shown = self._git(repo, "remote", "get-url", "--push", "--all", "origin").strip()
+        # this git applies the empty rule once here; a git that skips it shows the origin: the guard refuses both ways
+        self.assertIn(shown, (origin, second + origin))
+        self.assertEqual(sync_guard.push_address(found), (None, sync_guard.REWRITTEN))
+        self.assertTrue(store.exchange().startswith("local only: "))
+        self.assertEqual(self._git(second, "for-each-ref", "--format=%(refname)", "refs/heads/board").strip(), "")
+
     def test_a_second_pushinsteadof_rule_is_refused_too(self):
         repo = self.repo()
         found = project.find(repo)

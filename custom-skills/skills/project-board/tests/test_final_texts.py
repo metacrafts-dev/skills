@@ -8,7 +8,7 @@ from unittest import mock
 
 from tests.base import BoardTest, fake
 from tests.test_fixes3 import SafeMoreTest
-from engine import fetchlib, mdtext, project, render, safe
+from engine import fetchlib, mdtext, project, render, render_docs, safe
 from engine.adapters import decisions, docs, guesses, lists, reports, runbook, testlogs
 
 
@@ -167,6 +167,17 @@ class StripMarksBoundedTest(_Base):
 
     def test_single_marks_are_still_stripped(self):
         self.assertEqual(mdtext.strip_marks("an _old_ and *new* word"), "an old and new word")
+
+
+class MermaidPatternTest(_Base):
+    def test_mermaid_pattern_on_long_fence_runs_is_quick_and_still_finds_the_fences(self):
+        for name, fence in (("backticks", "`" * 380000), ("tildes", "~" * 380000)):
+            with self.subTest(fence=name):
+                started = time.monotonic()
+                self.assertIsNone(render_docs.MERMAID.search(fence))
+                self.assertLess(time.monotonic() - started, 1.0, "MERMAID slow on " + name)
+        for text in ("```mermaid", "````` mermaid", "~~~Mermaid"):
+            self.assertIsNotNone(render_docs.MERMAID.search(text), text)
 
 
 class AdapterLinearTest(_Base):

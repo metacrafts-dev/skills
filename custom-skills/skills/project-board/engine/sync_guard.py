@@ -19,7 +19,7 @@ def _rewritten_again(project, address):
     rules = P.git(project, "config", "-z", "--get-regexp", r"^url\..*\.(push)?insteadof$", check=False)
     for rule in rules.split("\0"):
         key, _, start = rule.partition("\n")
-        if start and address.startswith(start):
+        if rule and address.startswith(start):  # git applies a rule with an empty value to every address
             if key[len("url."):key.rindex(".")] + address[len(start):] != address:
                 return True
     return False
