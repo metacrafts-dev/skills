@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Entry point of the project board skill."""
+import importlib
+import importlib.util
 import json
 import os
 import re
@@ -76,10 +78,109 @@ def _handover(skill_dir):
     os.execve(sys.executable, [sys.executable, "-c", code, target] + sys.argv[1:], env)
 
 
+def _run_allow(rest):
+    from engine import project
+    found = project.find(os.getcwd())
+    if found is None:
+        print("This folder is in no git repository.")
+        return 1
+    try:
+        if rest == ["--push"]:
+            lines = project.allow(found, None)
+        elif len(rest) == 1 and not rest[0].startswith("-"):
+            lines = project.allow(found, rest[0])
+        else:
+            print("Usage: board allow <folder pattern> | board allow --push")
+            return 2
+    except Exception as exc:
+        print("Refused: %s" % exc)
+        return 1
+    for line in lines or []:
+        print(line)
+    return 0
+
+
+def _adapter(rest):
+    if len(rest) != 1:
+        print("Usage: board _adapter <name>", file=sys.stderr)
+        return 2
+    name = rest[0]
+    try:
+        raw = sys.stdin.read() if sys.stdin is not None else ""
+    except Exception:
+        raw = ""
+    try:
+        settings = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        print(json.dumps({"error": "settings must be JSON"}))
+        return 0
+    if not isinstance(settings, dict):
+        settings = {}
+    protocol = settings.pop("_adapter_protocol", None)
+    before = settings.pop("_before", None)
+    detect_flag = settings.pop("_detect", True)
+    module_path = settings.pop("_module_path", None)
+    from engine import project
+    found = project.find(os.getcwd())
+    if found is None:
+        print(json.dumps({"error": "This folder is in no git repository."}))
+        return 0
+    try:
+        if module_path:
+            import engine.adapters  # noqa: F401  (the package for relative imports)
+            spec = importlib.util.spec_from_file_location("engine.adapters._probe", module_path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+        else:
+            mod = importlib.import_module("engine.adapters." + name.replace("-", "_"))
+    except Exception as exc:
+        print(json.dumps({"error": str(exc) or exc.__class__.__name__}))
+        return 0
+    try:
+        if detect_flag and not bool(mod.detect(found, settings)):
+            result = {"active": False}
+        else:
+            facts = mod.collect(found, settings, before)
+            if not isinstance(facts, dict):
+                raise ValueError("facts must be a dict")
+            result = {"active": True, "facts": facts}
+    except BaseException as exc:
+        print(json.dumps({"error": str(exc) or exc.__class__.__name__}))
+        return 0
+    if protocol:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        print(json.dumps(result["facts"] if result.get("active") else result, ensure_ascii=False))
+    return 0
+
+
+def _maybe_refresh(argv):
+    if not argv or argv[0] not in ("check", "show", "where"):
+        return
+    try:
+        from engine import project, sync
+        found = project.find(os.getcwd())
+        if found is None:
+            return
+        if not os.path.isfile(os.path.join(found.home, "projects", found.id + ".json")):
+            return
+        sync.stale_refresh(found)
+    except Exception:
+        pass
+
+
 skill_dir = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, skill_dir)
 _handover(skill_dir)
 from engine import cli
 
 if __name__ == "__main__":
-    sys.exit(cli.main())
+    argv = sys.argv[1:]
+    if argv and argv[0] == "allow":
+        sys.exit(_run_allow(argv[1:]))
+    if argv and argv[0] == "_adapter":
+        sys.exit(_adapter(argv[1:]))
+    code = cli.main()
+    _maybe_refresh(argv)
+    sys.exit(code)

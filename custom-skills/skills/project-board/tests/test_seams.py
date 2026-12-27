@@ -139,7 +139,7 @@ class SeamTest(BoardTest):
         share.share(port=8123)
         self.assertEqual(project.read_json(os.path.join(self.home, "share.json")), {"url": "https://box.example/", "port": 8123})
         share.share(port=8123)
-        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("tailscale serve --bg"), 1)
+        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("tailscale 4"), 1)
         old_cwd, out = os.getcwd(), io.StringIO()
         os.chdir(repo)
         try:
@@ -238,7 +238,7 @@ class SeamTest(BoardTest):
         unit = read_text(os.path.join(self.units, timer.SERVICE))
         self.assertTrue(unit.startswith("# project-board %s\n" % VERSION))
         self.assertIn("Environment=HOME=%s PATH=%s:%s" % (self.user_home, self.bin, timer.BASE_PATH), unit)
-        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("systemctl daemon-reload"), 1)
+        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("systemctl 1"), 1)
         with mock.patch.object(timer.shutil, "which", lambda tool: "/opt/tools/%s" % tool):
             path = timer._fixed_path("/opt/bin")
         self.assertEqual(path, "/opt/bin:%s:/opt/tools" % timer.BASE_PATH)

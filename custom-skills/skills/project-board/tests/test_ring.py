@@ -94,3 +94,32 @@ class RingTest(BoardTest):
         ring.ring(found, [], False)
         ring.ring(found, [], True)
         self.assertEqual(len(self.curls()), 2)
+
+    def test_later_question_never_rings_and_rings_when_later_is_removed(self):
+        repo = self.repo()
+        found = project.find(repo)
+        self.setup_ring(found)
+        later = {"id": "q1", "ask": "Wait for later", "asked": "2026-01-01T00:00:00+00:00", "later": True}
+        ring.ring(found, [later], None)
+        self.assertEqual(self.curls(), [])
+        now = dict(later, later=False)
+        self.assertEqual(ring.ring(found, [now], None), "rung 1")
+        self.assertEqual(len(self.curls()), 1)
+        self.assertIn("Wait for later", self.log_text())
+        ring.ring(found, [now], None)
+        self.assertEqual(len(self.curls()), 1)
+
+    def test_ring_curl_keeps_address_chat_and_text_on_stdin_only(self):
+        repo = self.repo()
+        found = project.find(repo)
+        token = self.setup_ring(found)
+        ring.ring(found, [], None)
+        ring.ring(found, [{"id": "q1", "ask": "A clean question", "asked": "2026-01-02T00:00:00+00:00"}], None)
+        lines = self.log_text().splitlines()
+        curl = [line for line in lines if line.startswith("curl ")]
+        self.assertEqual(len(curl), 1)
+        self.assertTrue(curl[0].startswith("curl 5 "))
+        self.assertNotIn(token, self.log_text())
+        self.assertNotIn("424242", self.log_text())
+        self.assertNotIn("api.telegram.org", self.log_text())
+        self.assertIn("A clean question", self.log_text())

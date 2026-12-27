@@ -4,9 +4,9 @@ import hashlib
 from datetime import timedelta
 
 try:
-    from engine import combine_parts as P
+    from engine import combine_parts as P, safe
 except ImportError:  # the engine started from inside its own folder
-    import combine_parts as P
+    import combine_parts as P, safe
 
 ADAPTERS = ("git", "github", "agents", "docs", "runbook", "decisions", "lists", "testlogs", "lessons", "reports", "guesses")
 STATE_SOURCES = ("git", "github")
@@ -153,7 +153,7 @@ def risks(page, ctx, extra):
         if (P.whole(branch.get("unpushed")) or (branch.get("remote") is False and P.whole(branch.get("ahead")))) and minutes > SIX_HOURS:
             out.append({"what": "Branch %s has commits that are on no remote" % branch.get("name"),
                         "why": "its last commit is %d hours old" % (minutes // 60), "label": branch.get("name"),
-                        "url": "%s/tree/%s" % (ctx["repo"], branch.get("name")) if ctx["repo"] else None})
+                        "url": safe.no_login("%s/tree/%s" % (ctx["repo"], branch.get("name"))) if ctx["repo"] else None})
     out += [{"what": "A document is hidden", "why": doc.get("why"), "label": None, "url": None} for doc in ctx["hidden"]]
     if page["meta"]["recordBehind"]:
         out.append({"what": "The record is behind", "why": page["meta"]["recordBehind"]["what"], "label": None, "url": None})

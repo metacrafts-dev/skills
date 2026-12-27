@@ -53,7 +53,7 @@ class DocsReadTest(_Base):
         self.assertEqual(items["docs/b.md"]["ref"], "other")
 
         missing = self.run_docs(repo, {"readRefs": ["no-such-ref"]})
-        self.assertEqual(missing, {"docs": [], "hidden": []})
+        self.assertEqual(missing, {"docs": [], "hidden": [], "deniedCount": 0})
         self.assertFalse(docs.detect(project.find(repo), {"readRefs": ["no-such-ref"]}))
 
     def test_origin_ref_maps_to_project_board_heads(self):
@@ -95,7 +95,8 @@ class DocsReadTest(_Base):
             self.assertNotIn(skipped, paths)
         hidden = {item["path"]: item["why"] for item in result["hidden"]}
         self.assertEqual(hidden.get("docs/secret.md"), "denied path")
-        self.assertEqual(hidden.get("docs/denied-by-setting.md"), "denied path")
+        self.assertNotIn("docs/denied-by-setting.md", hidden)
+        self.assertEqual(result.get("deniedCount"), 1)
         self.assertEqual(hidden.get("docs/bad.md"), "not UTF-8")
         self.assertEqual(hidden.get("docs/huge.md"), "too large")
         self.assertEqual(hidden.get("docs/link.md"), "symlink")

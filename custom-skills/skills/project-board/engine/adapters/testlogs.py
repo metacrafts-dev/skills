@@ -3,10 +3,13 @@ import datetime
 import glob as globmod
 import os
 import re
+import stat
+
+from .. import filecap
 
 NAME = "testlogs"
 EVERY = 120
-TAIL = 65536
+TAIL = 256 * 1024
 LIMIT = 50
 
 
@@ -31,14 +34,14 @@ def _config(settings):
 def _pattern(cfg, key):
     value = cfg.get(key)
     if isinstance(value, str) and value:
-        return re.compile(value)
+        return filecap.compile_pattern(value)
     return None
 
 
 def detect(project, settings):
     cfg = _config(settings)
     pattern = cfg.get("glob")
-    return isinstance(pattern, str) and bool(pattern.strip())
+    return isinstance(pattern, str) and bool(pattern.strip()) and len(pattern) <= filecap.MAX_PATTERN
 
 
 def _iso(seconds):
@@ -78,39 +81,35 @@ def _name(regex, path, repo):
 
 
 def _tail(path):
-    try:
-        size = os.path.getsize(path)
-        with open(path, "rb") as handle:
-            if size > TAIL:
-                handle.seek(size - TAIL)
-            raw = handle.read(TAIL)
-    except OSError:
-        return None
-    return raw.decode("utf-8", "replace")
+    raw = filecap.tail_bytes(path)
+    return None if raw is None else raw.decode("utf-8", "replace")
 
 
 def collect(project, settings, before):
     cfg = _config(settings)
     pattern = cfg.get("glob")
-    if not isinstance(pattern, str) or not pattern.strip():
+    if not isinstance(pattern, str) or not pattern.strip() or len(pattern) > filecap.MAX_PATTERN:
         return {"runs": []}
     full = pattern if os.path.isabs(pattern) else os.path.join(project.repo, pattern)
     files = []
     for path in globmod.glob(full, recursive=True):
-        if not os.path.isfile(path):
-            continue
+        real = filecap.allowed_path(project, path, pattern)
         try:
-            files.append((os.path.getmtime(path), os.path.abspath(path)))
+            info = os.stat(real)
         except OSError:
-            pass
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        files.append((info.st_mtime, os.path.abspath(path), real))
     files.sort(key=lambda item: (item[0], item[1]), reverse=True)
     pass_re, fail_re = _pattern(cfg, "pass"), _pattern(cfg, "fail")
     commit_re, name_re = _pattern(cfg, "commit"), _pattern(cfg, "name")
     runs = []
-    for mtime, path in files[:LIMIT]:
-        text = _tail(path)
+    for mtime, path, real in files[:LIMIT]:
+        text = _tail(real)
         if text is None:
             continue
+        text = filecap.cut_lines(text)
         if fail_re and fail_re.search(text):
             ok = False
         elif pass_re and pass_re.search(text):

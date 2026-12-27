@@ -73,3 +73,21 @@ def listing(value):
 def whole(value):
     """A count out of whatever the facts hold."""
     return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+
+def _commit_fits(commit, sha):
+    a, b = str(commit or "").strip().lower(), str(sha or "").strip().lower()
+    return len(a) >= 7 and len(b) >= 7 and (a.startswith(b) or b.startswith(a))
+
+def run_head(commit, ctx):
+    """The one branch or worktree of the project whose head commit matches commit by prefix."""
+    seen, hits = set(), []
+    for item in list(ctx.get("git_branches") or []) + list(ctx.get("worktrees") or []):
+        if not isinstance(item, dict) or not _commit_fits(commit, item.get("sha")):
+            continue
+        branch = str(item.get("branch") or item.get("name") or "")
+        key = (str(item.get("sha")).lower(), branch)
+        if key in seen:
+            continue
+        seen.add(key)
+        hits.append(item)
+    return hits[0] if len(hits) == 1 else None

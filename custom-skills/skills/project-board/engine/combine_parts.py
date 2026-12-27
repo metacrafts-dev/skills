@@ -3,13 +3,13 @@
 import re
 
 try:
-    from engine import combine_base as B
+    from engine import combine_base as B, safe
 except ImportError:  # the engine started from inside its own folder
-    import combine_base as B
+    import combine_base as B, safe
 
 # the helpers every rule uses; other modules reach them through this one, as P.when, P.number and so on
 when, newest, newest_first, age, fresh, latest = B.when, B.newest, B.newest_first, B.age, B.fresh, B.latest
-cut, base, number, seq, listing, whole, OLD = B.cut, B.base, B.number, B.seq, B.listing, B.whole, B.OLD
+cut, base, number, seq, listing, whole, OLD, run_head = B.cut, B.base, B.number, B.seq, B.listing, B.whole, B.OLD, B.run_head
 
 PLAN = re.compile(r"^([^:]+):(.+)@([0-9a-fA-F]{4,40})$")
 STANDALONE = r"(^|[/t-])%d([-_]|$)"
@@ -98,6 +98,7 @@ def state_of(part, ctx):
     opened = [p for p in prs if str(p.get("state") or "").lower() == "open"]
     merged = [p for p in prs if str(p.get("state") or "").lower() == "merged" or p.get("mergedAt")]
     branches = on_branch(part, ctx, ctx["git_branches"], "name")
+    trees = on_branch(part, ctx, ctx["worktrees"], "branch")
     steps = listing(part.get("steps"))
     written = str(part.get("state") or "idea")
     if finished(part, ctx) and not opened:
@@ -109,11 +110,18 @@ def state_of(part, ctx):
             return "released", "in version %s" % tag.get("name"), "tag %s contains the merge" % tag.get("name"), tag.get("at")
         why = "every step is done" if steps and all(s.get("done") for s in steps) else "every ticket is closed as completed"
         return "completed", None, why, at
-    heads = {str(b.get("sha")): b for b in branches if b.get("sha")}
-    run = latest([r for r in ctx["runs"] if r.get("ok") is True and str(r.get("commit")) in heads])
+    test_runs = []
+    for row in ctx["runs"]:
+        if row.get("ok") is not True:
+            continue
+        head = run_head(row.get("commit"), ctx)
+        if head is not None and (head in branches or head in trees):
+            test_runs.append(row)
+    run = latest(test_runs)
     if run:
-        head = heads[str(run.get("commit"))]
-        return "tested", None, "a test run passed on the head commit of branch %s" % head.get("name"), run.get("at")
+        head = run_head(run.get("commit"), ctx)
+        name = head.get("name") or head.get("branch")
+        return "tested", None, "a test run passed on the head commit of branch %s" % name, run.get("at")
     ready = latest([p for p in opened if not p.get("draft")], "updatedAt")
     if ready:
         return "in review", None, "pull request #%s is open for review" % ready.get("number"), ready.get("updatedAt")
@@ -183,7 +191,7 @@ def ticket_link(n, ctx):
     issue, pr = ctx["issues"].get(n), ctx["pr_numbers"].get(n)
     known = issue or pr
     label = "#%d" % n + (" " + cut(known.get("title"), 60) if known and known.get("title") else "")
-    url = known.get("url") if known else None
+    url = safe.no_login(known.get("url")) if known and known.get("url") else None
     if not url and ctx["repo"]:
         url = "%s/%s/%d" % (ctx["repo"], "pull" if pr else "issues", n)
     return {"label": label, "url": url}
@@ -192,7 +200,7 @@ def ref_link(text, ctx):
     """'#12' or '<ref>:<path>@<blob>' (also as a dict) -> {label, url}; None for anything else."""
     if isinstance(text, dict):
         if text.get("label") or text.get("url"):
-            return {"label": text.get("label"), "url": text.get("url")}
+            return {"label": text.get("label"), "url": safe.no_login(text.get("url"))}
         n, plan = number(text.get("number") or text.get("ticket")), None
         if not n and text.get("ref") and text.get("path"):
             plan = (str(text["ref"]), str(text["path"]))
@@ -252,21 +260,30 @@ def links_of(part, ctx):
     for pr in part_prs(part, ctx):
         n = number(pr.get("number"))
         if n and n not in part_numbers(part):
-            url = pr.get("url") or ("%s/pull/%d" % (ctx["repo"], n) if ctx["repo"] else None)
+            url = safe.no_login(pr.get("url")) if pr.get("url") else ("%s/pull/%d" % (ctx["repo"], n) if ctx["repo"] else None)
             out.append({"label": "pull request #%d" % n, "url": url})
     return out
 
 def part_row(part, ctx):
     """One row of page-data.md `parts`, with the time of its evidence for the snapshot."""
     state, note, evidence, at = state_of(part, ctx)
+    live = part.get("live")
+    if live in ("on", "off"):
+        word = "live" if live == "on" else "live, switched off"
+        note = "%s, %s" % (note, word) if isinstance(note, str) and note.startswith("in version ") else word
     branches, prs, issues = on_branch(part, ctx, ctx["git_branches"], "name"), part_prs(part, ctx), part_issues(part, ctx)
+    trees = on_branch(part, ctx, ctx["worktrees"], "branch")
     steps = listing(part.get("steps"))
     moved = newest(*([b.get("at") for b in branches] + [t.get("movedAt") for t in on_branch(part, ctx, ctx["worktrees"], "branch")]
                     + [s.get("done") for s in steps] + [part.get("at"), at]
                     + [i.get(k) for i in issues for k in ("updatedAt", "closedAt")]
                     + [p.get(k) for p in prs for k in ("updatedAt", "mergedAt")]))
-    heads = {str(b.get("sha")) for b in branches if b.get("sha")}
-    run = latest([r for r in ctx["runs"] if str(r.get("commit")) in heads])
+    matched_runs = []
+    for row in ctx["runs"]:
+        head = run_head(row.get("commit"), ctx)
+        if head is not None and (head in branches or head in trees):
+            matched_runs.append(row)
+    run = latest(matched_runs)
     return {
         "id": part.get("id"), "name": part.get("name") or part.get("id"), "lane": part.get("lane"),
         "after": [str(a) for a in seq(part.get("after")) if str(a) in ctx["part_ids"]],

@@ -1,11 +1,19 @@
 """Shared markdown and git-tree helpers for the adapters."""
 import fnmatch, html, os, re, subprocess
-from . import project as _project
+from . import project as _project, safe
 SKIP_DIRS = ("node_modules", "vendor", "dist")
 _BOILER = re.compile(r"(?i)^(?:draft\b|not approved\b|copy (?:the|these)\b|for the owner\b|to be (?:approved|reviewed)\b|wip\b|status\s*:)")
 _STATUS_QUOTE = re.compile(r"(?i)^(?:draft\b|not approved\b|status\b|wip\b|todo\b|tbd\b|for the owner\b|copy the\b|under review\b)")
 _FENCE = re.compile(r"^\s{0,3}(\x60{3,}|~{3,})(.*)$")
 _CLOSE = re.compile(r"^\s{0,3}(\x60{3,}|~{3,})\s*$")
+def settings_deny(settings):
+    if isinstance(settings, dict):
+        raw = settings.get("denyPaths")
+        if raw is None and isinstance(settings.get("board"), dict):
+            raw = settings["board"].get("denyPaths")
+        if isinstance(raw, str): return [raw]
+        if isinstance(raw, (list, tuple)): return [str(x) for x in raw]
+    return []
 def settings_refs(settings):
     board = settings.get("board") if isinstance(settings, dict) and isinstance(settings.get("board"), dict) else {}
     raw = settings if isinstance(settings, (list, tuple)) else (settings.get("readRefs") if isinstance(settings, dict) else settings)
@@ -61,24 +69,35 @@ def read_blobs(project, shas):
 class Tree:
     def __init__(self, project, settings):
         self.project, self.refs, self._sha, self._trees, self._winners = project, settings_refs(settings), {}, {}, None
+        self.deny, self._raw_winners = settings_deny(settings), {}
     def sha(self, ref):
         if ref not in self._sha: self._sha[ref] = resolve_ref(self.project, ref)
         return self._sha[ref]
-    def entries_for(self, ref):
+    def _raw(self, ref):
         sha = self.sha(ref)
         if not sha: return []
-        if sha not in self._trees: self._trees[sha] = ls_tree(self.project, sha)
-        return self._trees[sha]
+        key = ("raw", sha)
+        if key not in self._trees: self._trees[key] = ls_tree(self.project, sha)
+        return self._trees[key]
+    def entries_for(self, ref):
+        return [e for e in self._raw(ref) if not safe.denied(e["path"], self.deny) and e["mode"] != "120000"]
     def __call__(self):
         if self._winners is None:
-            winners = {}
+            raw = {}
             for spec in self.refs:
-                for entry in self.entries_for(spec["ref"]):
+                for entry in self._raw(spec["ref"]):
                     path = entry["path"]
-                    if path in winners or (spec["paths"] and not any(fnmatch.fnmatch(path, p) for p in spec["paths"])): continue
-                    item = dict(entry); item["ref"] = spec["ref"]; winners[path] = item
-            self._winners = winners
+                    if path in raw or (spec["paths"] and not any(fnmatch.fnmatch(path, p) for p in spec["paths"])): continue
+                    item = dict(entry); item["ref"] = spec["ref"]; raw[path] = item
+            self._raw_winners = raw
+            self._winners = {p: e for p, e in raw.items() if not safe.denied(p, self.deny) and e["mode"] != "120000"}
         return self._winners
+    def denied_paths(self, predicate=None):
+        self()
+        return [p for p in self._raw_winners if safe.denied(p, self.deny) and (predicate is None or predicate(p))]
+    def symlink_paths(self, predicate=None):
+        self()
+        return [p for p, e in self._raw_winners.items() if e.get("mode") == "120000" and not safe.denied(p, self.deny) and (predicate is None or predicate(p))]
     def commits(self, ref, limit=5000):
         key = "commits:%s:%d" % (ref, limit)
         if key not in self._trees:
@@ -90,10 +109,17 @@ class Tree:
                     elif line and current and line not in times: times[line] = current
             self._trees[key] = times
         return self._trees[key]
-    def blobs(self, entries): return read_blobs(self.project, [e.get("blob") for e in entries])
+    def blobs(self, entries):
+        allowed = [e for e in entries if isinstance(e, dict) and e.get("mode") != "120000"
+                   and not safe.denied(str(e.get("path") or ""), self.deny)]
+        return read_blobs(self.project, [e.get("blob") for e in allowed])
 def skip_path(path):
     parts = str(path).split("/")
     return any(p in SKIP_DIRS for p in parts[:-1]) or any(parts[i] == ".trail" and parts[i + 1] == "cache" for i in range(len(parts) - 1))
+def docs_skip(path):
+    parts = str(path).split("/")
+    if any(part.startswith(".") or part in SKIP_DIRS for part in parts[:-1]): return True
+    return skip_path(path)
 def text_of(data):
     try: return data.decode("utf-8") if data is not None else None
     except UnicodeDecodeError: return None

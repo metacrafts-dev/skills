@@ -1,9 +1,10 @@
 """One refresh of a project: lock, inbox, exchange, adapters, build, changes, render, ring."""
-import fcntl, json, os, subprocess, sys, time
+import fcntl, inspect, json, os, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
-from . import VERSION, project as P, sync_sources
+from . import VERSION, project as P, sync_clean, sync_inbox, sync_sources
 
-PROJECT_TIME, KEEP_IDS, CHANGE_DAYS, TIMER_MINUTES = 90, 500, 14, 10
+PROJECT_TIME, KEEP_IDS, CHANGE_DAYS, TIMER_MINUTES, STALE_MINUTES = 90, 500, 14, 10, 2
+
 
 def _when(text):
     if not isinstance(text, str): return None
@@ -11,21 +12,26 @@ def _when(text):
     except ValueError: return None
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
+
 def _state(found):
     os.makedirs(found.state_dir, mode=0o700, exist_ok=True)
     try: os.chmod(found.state_dir, 0o700)
     except OSError: pass
     return found.state_dir
 
+
 def _again(found): return os.path.join(found.state_dir, "again")
+
 
 def _touch_again(found):
     _state(found)
     with open(_again(found), "w", encoding="utf-8") as handle: handle.write(P.now() + "\n")
 
+
 def _remove_again(found):
     try: os.unlink(_again(found))
     except OSError: pass
+
 
 def _lock(found):
     fd = os.open(os.path.join(_state(found), "lock"), os.O_CREAT | os.O_RDWR, 0o600)
@@ -35,9 +41,11 @@ def _lock(found):
     except OSError:
         os.close(fd); return None
 
+
 def _unlock(fd):
     try: fcntl.flock(fd, fcntl.LOCK_UN)
     finally: os.close(fd)
+
 
 def wake(found):
     """Write again and start a background refresh without making any tool wait."""
@@ -51,34 +59,21 @@ def wake(found):
                          env=os.environ.copy(), close_fds=True)
     except Exception: pass
 
-def _apply_inbox(found, by):
-    """File every waiting request of this project; one that cannot be filed goes to bad/ with the reason."""
-    from . import cli, inbox
-    problems = []
-    try: waiting = inbox.entries(found.id)
-    except Exception: return problems
-    for name, entry in waiting:
-        op = entry.get("op")
-        args = entry.get("args") if isinstance(entry.get("args"), dict) else {}
-        try:
-            if op == "setup":
-                path = args.get("path") or args.get("repo") or entry.get("repo")
-                if not path: raise ValueError("the request names no folder")
-                from . import setup
-                if setup.busy(found.id):
-                    continue  # this refresh is the first refresh of that very setup; the request stays for sync --all
-                setup.run(path)
-            else: cli.apply(found, op, args, entry.get("by") or by)
-        except Exception as exc:
-            why = str(exc) or exc.__class__.__name__
-            try: inbox.reject(found.id, name, entry, why)
-            except Exception: pass
-            problems.append(why)
-        else:
-            inbox.forget(found.id, name)
-    return problems
+
+def stale_refresh(found, seconds=STALE_MINUTES * 60):
+    """Start a refresh from a read-only command when the last one is older than two minutes."""
+    data = P.read_json(os.path.join(found.state_dir, "sync.json"), None)
+    at = _when(data.get("at")) if isinstance(data, dict) else None
+    now = datetime.now(timezone.utc)
+    if at is not None and (now - at).total_seconds() < seconds:
+        return False
+    try: wake(found)
+    except Exception: return False
+    return True
+
 
 def _changes_path(found): return os.path.join(found.state_dir, "changes.jsonl")
+
 
 def _append_changes(found, changes, now_text):
     path, entries, raw = _changes_path(found), [], b""
@@ -109,16 +104,6 @@ def _append_changes(found, changes, now_text):
     keys = ("at", "kind", "part", "text", "label", "url")
     return [{key: item.get(key) for key in keys} for _moment, item in recent]
 
-def _record_public(found, active):
-    """GitHub says whether the project is private; the registration keeps it, so that a public project is never pushed."""
-    source = active.get("github") if isinstance(active.get("github"), dict) else {}
-    private = source.get("facts", {}).get("private") if isinstance(source.get("facts"), dict) else None
-    if not isinstance(private, bool): return
-    path = os.path.join(found.home, "projects", found.id + ".json")
-    record = P.read_json(path, None)
-    if not isinstance(record, dict) or record.get("public") == (not private): return
-    record["public"] = not private
-    P.write_json(path, record)
 
 def _write_sync(found, data, from_timer):
     """sync.json: what this run did, the version that ran it, and when the timer last ran."""
@@ -130,6 +115,7 @@ def _write_sync(found, data, from_timer):
     data["lastTimer"] = P.now() if from_timer else (old.get("lastTimer") if isinstance(old.get("lastTimer"), str) else None)
     P.write_json(path, data)
 
+
 def _timer_stopped(found, now_text):
     """A refresh started by a command sees that the timer has not run for 10 minutes; None when it has."""
     old = P.read_json(os.path.join(found.state_dir, "sync.json"), None)
@@ -138,46 +124,101 @@ def _timer_stopped(found, now_text):
     if not moment or not now or (now - moment).total_seconds() <= TIMER_MINUTES * 60: return None
     return "the timer has not run since %s" % last
 
+
+def _exchange(store, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return "local only: out of time"
+    try: params = inspect.signature(store.exchange).parameters
+    except (TypeError, ValueError): params = {}
+    if "timeout" in params:
+        return store.exchange(timeout=max(0.1, remaining))
+    return store.exchange()
+
+
+def _render(found, page, record, facts, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("out of time before render")
+    from . import render
+    try: params = inspect.signature(render.write).parameters
+    except (TypeError, ValueError): params = {}
+    if "timeout" in params:
+        return render.write(found, page, record, facts, timeout=max(0.1, remaining))
+    return render.write(found, page, record, facts)
+
+
+def _repo_valid(found):
+    """The saved repo path exists, its common dir is the saved one, and its root commits overlap roots."""
+    record = P.read_json(os.path.join(found.home, "projects", found.id + ".json"), None)
+    saved = record.get("roots") if isinstance(record, dict) else None
+    ok, _common, current = P.identity(found)
+    if not ok:
+        return False
+    if not isinstance(saved, list):
+        return False
+    saved = [item for item in saved if isinstance(item, str) and item]
+    if not saved:
+        return not current
+    return bool(set(saved) & set(current))
+
+
 def _round(found, by, force, deadline, from_timer):
-    problems = _apply_inbox(found, by)
+    problems = sync_inbox.apply(found, by, deadline)
+    if time.monotonic() >= deadline:
+        result = {"ok": False, "at": P.now(), "note": "out of time"}
+        _write_sync(found, result, from_timer); return result
     from . import store as store_mod
     store = store_mod.Store(found)
-    exchange = store.exchange()
+    exchange = _exchange(store, deadline)
     if not store.branch():
         result = {"ok": False, "at": P.now(), "note": "This project has no board yet. Run: board setup"}
         _write_sync(found, result, from_timer); return result
-    record = store.all()
+    if time.monotonic() >= deadline:
+        result = {"ok": False, "at": P.now(), "note": "out of time"}
+        _write_sync(found, result, from_timer); return result
+    record, record_hits = sync_clean.clean_record(store.all())
     board = record.get("board.json") if isinstance(record.get("board.json"), dict) else {}
     now_text = P.now()
     parts = [record[path] for path in sorted(record) if path.startswith("parts/") and isinstance(record[path], dict)]
     active = sync_sources.collect(found, board, parts, force, now_text, deadline)
-    _record_public(found, active)
+    hits = list(record_hits) + sync_clean.clean_active(active)
+    sync_clean.update_visibility(found, active)
     checks = P.read_json(os.path.join(found.state_dir, "checks.json"), {})
     checks = checks if isinstance(checks, dict) else {}
     facts = {name: source["facts"] for name, source in active.items()}
     facts["_checks"] = {key: value.get("at") for key, value in checks.items() if isinstance(value, dict)}
     sources = {n: {"at": s.get("at"), "ok": s.get("ok", True), "note": s.get("note", "")} for n, s in active.items()}
     before = P.read_json(os.path.join(found.state_dir, "previous.json"), None)
+    if before is not None:
+        before, more = sync_clean.clean(before); hits.extend(more)
     from . import combine
     page, changes, snapshot = combine.build(record, facts, sources, before, now_text)
-    page = page if isinstance(page, dict) else {}
+    page, more = sync_clean.clean(page if isinstance(page, dict) else {}); hits.extend(more)
+    changes, more = sync_clean.clean(changes if isinstance(changes, list) else []); hits.extend(more)
+    if snapshot is not None:
+        snapshot, more = sync_clean.clean(snapshot); hits.extend(more)
     page["changes"] = _append_changes(found, changes, now_text)
     if not isinstance(page.get("smaller"), dict):
         page["smaller"] = {"count": 0, "since": None, "text": None}
-    if problems:
+    if problems or hits:
         risks = page.get("risks") if isinstance(page.get("risks"), list) else []
-        risks.append({"what": "%d saved %s could not be filed" % (len(problems), "item" if len(problems) == 1 else "items"),
-                      "why": "; ".join(problems), "label": None, "url": None})
+        if problems:
+            risks.append({"what": "%d saved %s could not be filed" % (len(problems), "item" if len(problems) == 1 else "items"),
+                          "why": "; ".join(problems), "label": None, "url": None})
+        if hits:
+            risks.append({"what": "A text was hidden", "why": "looks like a secret", "label": None, "url": None})
         page["risks"] = risks
-    from . import render
-    render.write(found, page, record, facts)
+    _render(found, page, record, facts, deadline)
     stopped = exchange if isinstance(exchange, str) and exchange.startswith("failed:") else None
     if active and all(not source.get("ok", True) for source in active.values()):
         stopped = stopped or "all sources failed"
     if stopped is None and not from_timer: stopped = _timer_stopped(found, now_text)
+    remaining = deadline - time.monotonic()
     try:
         from . import ring
-        ring.ring(found, page.get("waiting") if isinstance(page.get("waiting"), list) else [], stopped)
+        ring.ring(found, page.get("waiting") if isinstance(page.get("waiting"), list) else [], stopped,
+                  timeout=max(1.0, remaining) if remaining > 0 else 1.0)
     except Exception: pass
     meta = page.get("meta") if isinstance(page.get("meta"), dict) else {}
     _write_sync(found, {"at": now_text, "by": by, "ok": True, "exchange": exchange, "sources": sources,
@@ -185,9 +226,12 @@ def _round(found, by, force, deadline, from_timer):
     if snapshot is not None: P.write_json(os.path.join(found.state_dir, "previous.json"), snapshot)
     return {"ok": True, "at": now_text, "exchange": exchange, "sources": sources, "changes": len(changes or [])}
 
+
 def sync(found, by=None, force=False, from_timer=False):
     """Refresh one project; returns a dict and leaves a wish in again when another holder has the lock."""
     by = by or P.tool()
+    if not _repo_valid(found):
+        return _mark_missing(found)
     _touch_again(found)
     deadline = time.monotonic() + PROJECT_TIME
     while True:
@@ -204,8 +248,11 @@ def sync(found, by=None, force=False, from_timer=False):
                     except Exception: pass
                 if not os.path.exists(_again(found)) or time.monotonic() >= deadline: break
         finally: _unlock(fd)
-        if os.path.exists(_again(found)) and time.monotonic() < deadline: continue
+        if os.path.exists(_again(found)):
+            if time.monotonic() < deadline: continue
+            wake(found)
         return result if isinstance(result, dict) else {"ok": True, "at": P.now()}
+
 
 def _mark_missing(found):
     old = P.read_json(os.path.join(found.state_dir, "sync.json"), None); old = old if isinstance(old, dict) else {}
@@ -215,39 +262,16 @@ def _mark_missing(found):
     except OSError: pass
     return data
 
-def _valid_setup(repo):
-    if not isinstance(repo, str) or not repo.strip() or repo.rstrip("/") in ("", "/"): return None
-    try: info = os.stat(repo)
-    except OSError: return None
-    return P.find(repo) if os.path.isdir(repo) and info.st_uid == os.geteuid() else None
 
 def sync_all():
     """Refresh every registered project; set up valid inbox requests of projects not registered yet."""
     results = []
     try:
-        from . import inbox
-        ids = inbox.ids()
-    except Exception: ids = []
-    registered = {item.id for item in P.registered()}
-    for pid in ids:
-        if pid in registered: continue
-        try: waiting = inbox.entries(pid)
-        except Exception: continue
-        for name, entry in waiting:
-            if entry.get("op") != "setup": continue
-            args = entry.get("args") if isinstance(entry.get("args"), dict) else {}
-            repo = args.get("repo") or args.get("path") or entry.get("repo")
-            found = _valid_setup(repo)
-            if found is None or found.id in registered: continue
-            try:
-                from . import setup
-                setup.run(repo); registered.add(found.id)
-                inbox.forget(pid, name)
-                results.append({"id": found.id, "ok": True, "setup": repo})
-            except Exception as exc: results.append({"id": pid, "ok": False, "note": str(exc)})
+        registered = {item.id for item in P.registered()}
+    except Exception:
+        registered = set()
+    results.extend(sync_inbox.setup_requests(registered))
     for found in P.registered():
-        if not (os.path.isdir(found.repo) or os.path.isdir(found.common)):
-            marked = _mark_missing(found); results.append(dict(marked, id=found.id)); continue
         try:
             value = sync(found, P.tool(), from_timer=True)
             results.append(dict(value, id=found.id) if isinstance(value, dict) else {"id": found.id, "ok": True})

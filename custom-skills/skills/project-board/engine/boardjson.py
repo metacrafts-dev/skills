@@ -65,7 +65,7 @@ def _lanes(value):
         if not isinstance(lane, dict):
             raise ValueError("every lane is an object with id, name and serial.")
         lane_id = lane.get("id")
-        if not isinstance(lane_id, str) or not ID.match(lane_id):
+        if not isinstance(lane_id, str) or not ID.fullmatch(lane_id):
             raise ValueError("a lane id matches %s; got %r." % (ID.pattern, lane_id))
         if lane_id in seen:
             raise ValueError("the lane %s is listed twice." % lane_id)

@@ -10,6 +10,7 @@ from . import project as P, safe
 ID = re.compile(r"^[A-Za-z0-9_-]+$")
 MERMAID = re.compile(r"(?:`{3,}|~{3,})\s*mermaid\b", re.I)
 STATE = "docs.json"
+RULES_STATE = "docs.rules.json"
 
 
 def write_text(path, text):
@@ -83,17 +84,66 @@ def _unlink(path):
         pass
 
 
-def write(found, page, facts, markdown, site):
+def _docs_failed(page):
+    meta = page.get("meta") if isinstance(page, dict) and isinstance(page.get("meta"), dict) else {}
+    rows = meta.get("sources") if isinstance(meta.get("sources"), list) else []
+    return any(isinstance(row, dict) and row.get("name") == "docs" and row.get("ok") is False for row in rows)
+
+
+def _js_value(value):
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return raw.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def _keep_day_lists(site, keep):
+    """Drop documents that are no longer allowed from every day copy's docs.js list."""
+    days_dir = os.path.join(site, "days")
+    try:
+        names = os.listdir(days_dir)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(days_dir, name, "data", "docs.js")
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        prefix = "window.BOARD.docs = "
+        found_row = None
+        for line in text.splitlines():
+            if line.startswith(prefix):
+                try:
+                    found_row = json.loads(line[len(prefix):].rstrip().rstrip(";"))
+                except ValueError:
+                    found_row = None
+                break
+        if not isinstance(found_row, list):
+            continue
+        filtered = [row for row in found_row if isinstance(row, dict) and str(row.get("id")) in keep]
+        if len(filtered) != len(found_row):
+            write_text(path, "window.BOARD = window.BOARD || {};\nwindow.BOARD.docs = %s;\n" % _js_value(filtered))
+
+
+def write(found, page, facts, markdown, site, deny=None):
     """Make data/docs/<id>.js for every document of this refresh; a document that is gone loses its file.
 
     Bodies are read from git by blob, so the same blob is never read twice. Returns the risks found
     on the way as (what, why, label).
     """
     by_id, by_path = sources(facts)
-    entries = [d for d in page.get("docs", []) if isinstance(d, dict) and isinstance(d.get("id"), str) and ID.match(d["id"])]
+    entries = [d for d in page.get("docs", []) if isinstance(d, dict) and isinstance(d.get("id"), str) and ID.match(d["id"])
+               and not safe.denied(str(d.get("path") or ""), deny)]
     state_path = os.path.join(found.state_dir, STATE)
+    rules_path = os.path.join(found.state_dir, RULES_STATE)
     old = P.read_json(state_path, {})
     old = old if isinstance(old, dict) else {}
+    saved = P.read_json(rules_path, None)
+    old_rules = saved.get("rules") if isinstance(saved, dict) else None
+    same_rules = old_rules == safe.RULES
+    if not same_rules:
+        old = {}
+    failed = _docs_failed(page)
     fresh, pending, needed, risks = dict(old), [], [], []
     target_dir = os.path.join(site, "data", "docs")
     for doc in entries:
@@ -134,9 +184,10 @@ def write(found, page, facts, markdown, site):
             needs_mermaid = True
         path = os.path.join(target_dir, doc_id + ".js")
         if safe.looks_secret(body):
-            _unlink(path)
-            fresh.pop(doc_id, None)
-            risks.append(("A document is hidden", "it looks like a secret", doc_id))
+            if not failed:
+                _unlink(path)
+                fresh.pop(doc_id, None)
+                risks.append(("A document is hidden", "it looks like a secret", doc_id))
             continue
         write_text(path, doc_text(doc_id, body))
         fresh[doc_id] = marker
@@ -147,18 +198,22 @@ def write(found, page, facts, markdown, site):
         except Exception:
             pass
     listed = {doc["id"] for doc in entries}
-    for doc_id in [key for key in fresh if key not in listed]:
-        _unlink(os.path.join(target_dir, doc_id + ".js"))
-        fresh.pop(doc_id)
-    try:
-        names = os.listdir(target_dir)
-    except OSError:
-        names = []
-    for name in names:
-        if name.endswith(".js") and name[:-3] not in listed:
-            _unlink(os.path.join(target_dir, name))
-    if fresh != old:
+    if not failed:
+        for doc_id in [key for key in fresh if key not in listed]:
+            _unlink(os.path.join(target_dir, doc_id + ".js"))
+            fresh.pop(doc_id)
+        try:
+            names = os.listdir(target_dir)
+        except OSError:
+            names = []
+        for name in names:
+            if name.endswith(".js") and name[:-3] not in listed:
+                _unlink(os.path.join(target_dir, name))
+        _keep_day_lists(site, set(fresh))
+    if not failed and fresh != P.read_json(state_path, {}):
         P.write_json(state_path, fresh)
+    if not failed and old_rules != safe.RULES:
+        P.write_json(rules_path, {"rules": safe.RULES})
     return risks
 
 

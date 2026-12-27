@@ -1,6 +1,6 @@
 """Set up a project: record branch, registration, link, timer and first refresh."""
 import fcntl, os, re
-from . import VERSION, project as P, safe, vtuple
+from . import VERSION, project as P, safe, setup_extra, vtuple
 
 LIMITS = {"recordBehindMinutes": 60, "questionHours": 24, "silentMinutes": 20}
 BUSY = set()  # the projects whose setup runs in this process right now
@@ -86,7 +86,8 @@ def _settings(found):
 def _link(found):
     paths = P.paths()
     root = _root()
-    source = os.path.join(root, "board")
+    installed = setup_extra.engine_copy(root)
+    source = os.path.join(installed, "board")
     folder = paths["bin"]
     os.makedirs(folder, exist_ok=True)
     link = os.path.join(folder, "board")
@@ -104,8 +105,9 @@ def _link(found):
         target = link
     if target is not None:
         theirs_root = os.path.dirname(os.path.realpath(target))
-        ours, theirs = vtuple(_version(root)), vtuple(_version(theirs_root))
-        if theirs and ours <= theirs:
+        theirs = vtuple(_version(theirs_root))
+        ours = vtuple(_version(root) or VERSION)
+        if theirs and ours < theirs:
             return "already there: the board link"
     temp = os.path.join(folder, ".board-link-%d" % os.getpid())
     try:
@@ -135,7 +137,8 @@ def _timer_line():
     old = old if isinstance(old, dict) else {}
     other = old.get("path")
     if not (isinstance(other, str) and vtuple(_version(other)) > vtuple(VERSION)):
-        data = {"version": VERSION, "path": _root(), "timer": kind}
+        installed = os.path.join(P.paths()["home"], "engine", VERSION)
+        data = {"version": VERSION, "path": installed if os.path.isdir(installed) else _root(), "timer": kind}
         if old.get("timer") is not None and kind is None:
             data["timer"] = old.get("timer")
         if old != data:
@@ -201,11 +204,12 @@ def run(cwd):
         fd = os.open(os.path.join(home, "setup.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     except OSError:
         return _sandbox(found, cwd)
+    lines, refresh = [], False
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         BUSY.add(found.id)
         try:
-            return _work(found, cwd)
+            lines, refresh = _work(found, cwd)
         finally:
             BUSY.discard(found.id)
     finally:
@@ -213,9 +217,25 @@ def run(cwd):
             fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
+    if refresh:
+        lines = list(lines) + _first_refresh(found)
+    return lines
+
+
+def _first_refresh(found):
+    """The first refresh starts only after setup released setup.lock."""
+    from . import sync
+    try:
+        result = sync.sync(found, _by(), force=True)
+        if isinstance(result, dict) and result.get("ok") is False:
+            return ["needs you: the first refresh failed: %s" % (result.get("note") or "unknown reason")]
+        return ["made the first refresh"]
+    except Exception as exc:
+        return ["needs you: the first refresh failed: %s" % exc]
+
 
 def _work(found, cwd):
-    from . import store as store_mod, sync
+    from . import store as store_mod
     lines = []
     store = store_mod.Store(found)
     existed = bool(store.branch())
@@ -224,7 +244,7 @@ def _work(found, cwd):
     if existed:
         lines.append("already there: the board branch")
     elif exchange.startswith("local only: the remote cannot be reached"):
-        return ["needs you: the remote cannot be reached; a second record would appear"]
+        return ["needs you: the remote cannot be reached; a second record would appear"], False
     else:
         try:
             store.create(_settings(found))
@@ -237,20 +257,16 @@ def _work(found, cwd):
     lines.append("already there: the project registration" if had_registration else "made the project registration")
     lines.append(_link(found))
     lines.append(_timer_line())
+    refresh = False
     if existed:
         meta_path = os.path.join(found.site_dir, "data", "meta.js")
         if not os.path.isfile(meta_path):
-            try:
-                result = sync.sync(found, _by(), force=True)
-                if isinstance(result, dict) and result.get("ok") is False:
-                    lines.append("needs you: the first refresh failed: %s" % (result.get("note") or "unknown reason"))
-                else:
-                    lines.append("made the first refresh")
-            except Exception as exc:
-                lines.append("needs you: the first refresh failed: %s" % exc)
+            refresh = True
         else:
             lines.append("already there: the page")
+        board = store.read("board.json")
+        lines.extend(setup_extra.allowance_lines(found, board if isinstance(board, dict) else {}))
     else:
         lines.append("needs you: the first refresh waits for the board branch")
     lines.extend(_note(found, cwd))
-    return lines
+    return lines, refresh

@@ -159,3 +159,25 @@ class GitAdapterTest(BoardTest):
         self.assertEqual(len(facts["worktrees"]), 1)
         self.assertTrue(facts["worktrees"][0]["dirty"])
         self.assertTrue(facts["worktrees"][0]["movedAt"])
+
+    def test_many_branches_and_worktrees_second_run_is_cached_and_cheap(self):
+        repo, found = self._project()
+        for n in range(200):
+            self._git(repo, "branch", "b%03d" % n)
+        for n in range(30):
+            self.worktree(repo, "wt%02d" % n)
+        first = git_adapter.collect(found, {"mainRef": "main"}, None)
+        self.assertEqual(len(first["worktrees"]), 31)
+        calls = []
+        real = project.git
+        def counted(found_arg, *args, **kwargs):
+            calls.append(args)
+            return real(found_arg, *args, **kwargs)
+        start = time.monotonic()
+        with mock.patch.object(project, "git", side_effect=counted):
+            second = git_adapter.collect(found, {"mainRef": "main"}, None)
+        elapsed = time.monotonic() - start
+        self.assertEqual(len(second["branches"]), len(first["branches"]))
+        self.assertEqual(second["worktrees"][0]["movedAt"], first["worktrees"][0]["movedAt"])
+        self.assertLess(len(calls), 45, len(calls))
+        self.assertLess(elapsed, 2.0, elapsed)

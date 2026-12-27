@@ -117,11 +117,19 @@ def _bad(folder, path):
         pass
 
 
-def entries(project_id):
-    """Every waiting request of one project as (file name, request), oldest first; nothing is removed.
+def _entry(project_id, name, data):
+    """A request with its id (its file name) and the project it belongs to."""
+    entry = dict(data) if isinstance(data, dict) else {"op": None, "args": data}
+    entry["id"] = name
+    entry["project"] = project_id
+    return entry
 
-    A file that cannot be read goes to bad/. The caller removes a request once it was carried out, so
-    that a refresh that dies in the middle loses nothing.
+
+def entries(project_id):
+    """Every waiting request of one project, oldest first; nothing is removed.
+
+    A file that cannot be read goes to bad/. A request stays until it was carried out (finish) or could not
+    be (reject), so that a refresh that dies in the middle loses nothing.
     """
     project_id = _valid(project_id)
     if not os.path.lexists(os.path.join(project.paths()["inbox"], project_id)):
@@ -152,32 +160,42 @@ def forget(project_id, name):
         pass
 
 
-def reject(project_id, name, data, why):
+def finish(entry):
+    """A request that was carried out: its file goes, and only then."""
+    if isinstance(entry, dict):
+        forget(entry.get("project"), entry.get("id"))
+
+
+def reject(entry, why=None, data=None, legacy=None):
     """A request that could not be carried out: it goes to bad/ with the reason, so that it is never lost.
 
     The request itself leaves the inbox: filed once, it is not tried again by every later refresh.
     """
-    folder = _folder(project_id)
+    if legacy is not None:  # reject(project_id, name, request, why): the form sync used before
+        entry, why = _entry(entry, str(why), data), legacy
+    if not isinstance(entry, dict):
+        return None
+    folder = _folder(entry.get("project"))
     bad = os.path.join(folder, "bad")
     _make(bad)
     _check(bad, "inbox folder for refused files")
-    name = os.path.basename(str(name)) or "entry.json"
+    name = os.path.basename(str(entry.get("id") or "")) or "entry.json"
     target = os.path.join(bad, name)
     if os.path.lexists(target):
         target = os.path.join(bad, "%s-%08x" % (name, random.getrandbits(32)))
-    entry = dict(data) if isinstance(data, dict) else {"op": None, "args": data}
-    entry["why"] = str(why)
-    project.write_json(target, entry)
-    forget(project_id, name)
+    refused = dict(entry)
+    refused["why"] = str(why)
+    project.write_json(target, refused)
+    forget(entry.get("project"), name)
     return target
 
 
 def take(project_id):
-    """Every waiting request of one project, oldest first; the files go."""
-    found = entries(project_id)
-    for name, _data in found:
-        forget(project_id, name)
-    return [data for _name, data in found]
+    """Every waiting request of one project as entries with an id (the file name), oldest first.
+
+    The files stay until finish or reject, so that a refresh that dies in the middle loses nothing.
+    """
+    return [_entry(project_id, name, data) for name, data in entries(project_id)]
 
 
 def _waits(folder):

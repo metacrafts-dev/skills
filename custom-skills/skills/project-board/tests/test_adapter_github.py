@@ -137,7 +137,7 @@ class GithubAdapterTest(BoardTest):
         self.assertNotIn("parent {", query)
         with open(os.path.join(self.home, "dry.log"), "r", encoding="utf-8") as handle:
             log = handle.read()
-        self.assertEqual(log.count("gh api graphql"), 2)
+        self.assertEqual(len([line for line in log.splitlines() if line.startswith("gh ")]), 2)
 
     def test_second_query_for_part_tickets(self):
         repo, found = self._setup()

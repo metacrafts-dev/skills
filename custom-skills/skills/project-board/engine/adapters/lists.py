@@ -1,6 +1,6 @@
 """Lists adapter: checklists, Box tables and JSON 'only on paper' lists."""
 import json, re
-from .. import mdtext
+from .. import mdtext, safe
 NAME, EVERY = "lists", 600
 
 def _specs(settings):
@@ -17,19 +17,23 @@ def _specs(settings):
     return [s for s in raw if isinstance(s, dict)] if isinstance(raw, (list, tuple)) else []
 
 def _read_settings(settings, spec):
-    if spec.get("ref"):
-        return {"readRefs": [{"ref": str(spec["ref"])}]}
+    board = settings.get("board") if isinstance(settings, dict) and isinstance(settings.get("board"), dict) else {}
+    deny = []
     if isinstance(settings, dict):
-        board = settings.get("board") if isinstance(settings.get("board"), dict) else {}
+        deny = settings.get("denyPaths") if settings.get("denyPaths") is not None else board.get("denyPaths")
+    deny = [deny] if isinstance(deny, str) else list(deny) if isinstance(deny, (list, tuple)) else []
+    if spec.get("ref"):
+        return {"readRefs": [{"ref": str(spec["ref"])}], "denyPaths": deny}
+    if isinstance(settings, dict):
         refs = settings.get("readRefs")
         if refs is None:
             refs = board.get("readRefs")
         if refs:
-            return {"readRefs": refs}
+            return {"readRefs": refs, "denyPaths": deny}
         main = settings.get("mainRef") or board.get("mainRef")
         if main:
-            return {"readRefs": [main]}
-    return {"readRefs": ["main"]}
+            return {"readRefs": [main], "denyPaths": deny}
+    return {"readRefs": ["main"], "denyPaths": deny}
 
 def _read_file(project, settings, spec):
     tree = mdtext.Tree(project, _read_settings(settings, spec))
@@ -43,17 +47,12 @@ def _label(entry, spec):
     if not isinstance(entry, dict):
         return None
     column = spec.get("idColumn")
-    keys = ([column] if column else []) + ["title", "name", "id", "text", "task", "what", "label"]
+    keys = [column] if column else ["name", "title", "id", "label"]
     for key in keys:
         if key in entry and entry[key] is not None and not isinstance(entry[key], (dict, list)):
             value = mdtext.collapse(mdtext.strip_marks(str(entry[key])))
             if value:
                 return value
-    for value in entry.values():
-        if value is not None and not isinstance(value, (dict, list)):
-            text = mdtext.collapse(mdtext.strip_marks(str(value)))
-            if text:
-                return text
     return None
 
 def _checklist(text):
@@ -70,9 +69,10 @@ def _table(text, spec):
         box_idx = next((i for i, h in enumerate(header) if h == "box"), None)
         if box_idx is None:
             continue
-        label_idx = next((i for i, h in enumerate(header) if id_column and h == id_column), None)
-        if label_idx is None:
-            label_idx = next((i for i in range(len(header)) if i != box_idx), None)
+        if id_column:
+            label_idx = next((i for i, h in enumerate(header) if h == id_column), None)
+        else:
+            label_idx = next((i for i, h in enumerate(header) if h in ("name", "title", "id", "label")), None)
         for cells in table["rows"]:
             if box_idx >= len(cells):
                 continue
@@ -148,7 +148,7 @@ def _one(project, settings, spec):
         total, done, nxt = result
     else:
         return None
-    return {"name": spec.get("name") or str(path), "total": total, "done": done, "next": nxt, "url": spec.get("url")}
+    return {"name": spec.get("name") or str(path), "total": total, "done": done, "next": nxt, "url": safe.no_login(spec.get("url"))}
 
 def detect(project, settings):
     for spec in _specs(settings):

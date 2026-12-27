@@ -1,6 +1,6 @@
 """Command line of the project board."""
 import inspect, json, os, sys
-from . import cli_check, cli_ops, project as project_mod
+from . import cli_check, cli_ops, items, project as project_mod
 OUTSIDE = "This folder is in no git repository."
 NO_BOARD = "This project has no board yet. Run: board setup"
 class Stop(Exception):
@@ -37,19 +37,37 @@ def _writable(store):
 def _wake(project):
     try: from . import sync; sync.wake(project)
     except Exception: pass
+def _with_revision(store, item_id, args):
+    """answer, done on a question and set carry the revision of the question as it is when the command starts."""
+    found = cli_check.locate(store.read, item_id, ("decision",))
+    if found: args["rev"] = items.revision(found[2])
+    return args
 def _message(op, args): return ("%s %s" % (op, args.get("id") or (args.get("raw") or {}).get("id") or "")).strip()
 def _perform(project, store, op, args, by):
     """A save from a command: into the record when git may be written, else into the inbox."""
     args = dict(args); args.setdefault("now", project_mod.now())
     if not _writable(store):
-        _changes, lines = cli_ops.compute(project, store, op, args, by, store.read)
-        from . import inbox; inbox.put(project.id, project.repo, op, args, by); return lines
+        changes, lines = cli_ops.compute(project, store, op, args, by, store.read)
+        told = cli_ops.told_id(op, changes)  # the queued request carries the id the answer gave the agent
+        if told and op in ("ask", "part"): args.setdefault("raw", {})["id"] = told
+        elif told: args["id"] = told
+        args["expected"] = cli_ops.expected(store.read, op, args, changes)
+        from . import inbox; inbox.put(project.id, project.repo, op, args, by)
+        why = getattr(store, "blocked", None)
+        return ["Saved for later: %s" % why] if why else lines
     lines = store.change(lambda read: cli_ops.compute(project, store, op, args, by, read), _message(op, args))
     _wake(project); return lines
-def apply(project, op, args, by):
-    """File one request that came through the inbox; this is what sync calls for every entry."""
+def apply(project, op, args=None, by=None, entry=None):
+    """File one request that came through the inbox; this is what sync calls for every entry.
+
+    op may be the entry itself (a dict with op, args, by and id); entry may also be given as a dict or an id.
+    """
+    if isinstance(op, dict):
+        entry, op = op, op.get("op")
+        args, by = entry.get("args"), entry.get("by")
     args = dict(args or {}); args.setdefault("now", project_mod.now())
     args["refiled"] = True  # the request may already be in the record: a refresh that died before it could say so
+    entry_id = entry if isinstance(entry, str) else (entry.get("id") if isinstance(entry, dict) else None)
     if op == "ok":
         ids = args.get("ids") or ([args.get("id")] if args.get("id") else [])
         if not isinstance(ids, list): ids = list(ids)
@@ -57,7 +75,10 @@ def apply(project, op, args, by):
         return ["Saved: %s checked." % args["id"]] if args.get("id") else ["Saved: check stamps."]
     from . import store as store_mod
     store = store_mod.Store(project)
-    return store.change(lambda read: cli_ops.compute(project, store, op, args, by, read), _message(op, args))
+    if entry_id and store.filed(entry_id):  # filed before a refresh died: done, without a second save
+        return ["Already filed: %s." % entry_id]
+    return store.change(lambda read: cli_ops.compute(project, store, op, args, by, read), _message(op, args),
+                        ("Request: %s\n" % entry_id) if entry_id else "")
 def _saved(project, store, op, args, by): _emit_lines(_perform(project, store, op, args, by)); return 0
 def _context(require_board=True):
     project = project_mod.find(os.getcwd())
@@ -93,7 +114,8 @@ def _cmd_part(rest):
 def _cmd_answer(rest):
     usage = 'Usage: board answer <id> <option|-> --words "..." [--home <place>]'; pos, opts, flags = _args(rest, ("--words", "--home"), (), usage)
     _require(len(pos) == 2, usage); _require("--words" in opts, "--words is required."); project, store = _context()
-    return _saved(project, store, "answer", {"id": pos[0], "option": pos[1], "words": opts["--words"], "home": opts.get("--home")}, project_mod.tool())
+    args = _with_revision(store, pos[0], {"id": pos[0], "option": pos[1], "words": opts["--words"], "home": opts.get("--home")})
+    return _saved(project, store, "answer", args, project_mod.tool())
 def _assignment(text):
     _require("=" in text, "Use field=value or field:=<json>.")
     index = text.index("=")
@@ -105,7 +127,10 @@ def _assignment(text):
     _require(bool(field), "The field name is empty."); return field, value
 def _cmd_set(rest):
     _require(len(rest) >= 2, "Usage: board set <id> <field>=<value> ...")
-    fields = [_assignment(text) for text in rest[1:]]; project, store = _context(); return _saved(project, store, "set", {"id": rest[0], "fields": fields}, project_mod.tool())
+    fields = [_assignment(text) for text in rest[1:]]; project, store = _context()
+    if rest[0] == "board":  # push=false is read as the boolean false, not as the word
+        fields = [(field, {"true": True, "false": False}[value.strip().lower()]) if field == "push" and isinstance(value, str) and value.strip().lower() in ("true", "false") else (field, value) for field, value in fields]
+    return _saved(project, store, "set", _with_revision(store, rest[0], {"id": rest[0], "fields": fields}), project_mod.tool())
 def _cmd_note(rest):
     usage = 'Usage: board note [--task] "text"'; pos, opts, flags = _args(rest, (), ("--task",), usage); _require(len(pos) == 1, usage)
     project, store = _context(); return _saved(project, store, "note", {"text": pos[0], "kind": "task" if "--task" in flags else "note"}, project_mod.tool())
@@ -115,7 +140,10 @@ def _cmd_bug(rest):
 def _cmd_fix(rest):
     _require(len(rest) == 1, "Usage: board fix <part>"); project, store = _context(); return _saved(project, store, "fix", {"id": rest[0]}, project_mod.tool())
 def _cmd_done(rest):
-    _require(len(rest) in (1, 2), "Usage: board done <id> | board done <part> <step>"); project, store = _context(); return _saved(project, store, "done", {"id": rest[0], "step": rest[1] if len(rest) == 2 else None}, project_mod.tool())
+    _require(len(rest) in (1, 2), "Usage: board done <id> | board done <part> <step>"); project, store = _context()
+    args = {"id": rest[0], "step": rest[1] if len(rest) == 2 else None}
+    if len(rest) == 1: args = _with_revision(store, rest[0], args)
+    return _saved(project, store, "done", args, project_mod.tool())
 def _cmd_ok(rest):
     _require(len(rest) == 1, "Usage: board ok <id>"); item_id = rest[0]; project, store = _context()
     _require(bool(cli_check.locate(store.read, item_id, ("decision", "part"))), cli_check.unknown_message(store, item_id, ("decision", "part")), 1)

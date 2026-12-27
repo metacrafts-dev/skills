@@ -1,63 +1,12 @@
 """Fetching, merging and pushing the record (guides/design.md, section 5)."""
-import datetime
 import os
 
-from . import project
+from . import merge_keys, project
+from .merge_keys import MISSING, merge_item, split_question, stamp, when
 from .store import REMOTE_REF, load
+from .store_refs import NAMES
 
 PUSH_REMOTE = "project-board-push"
-MISSING = object()
-
-
-def when(text):
-    if not isinstance(text, str):
-        return None
-    try:
-        moment = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
-
-
-def stamp(item):
-    """The newest of at, asked and answer.at of a record; None when it carries none."""
-    if not isinstance(item, dict):
-        return None
-    answer = item.get("answer")
-    texts = [item.get("at"), item.get("asked"), answer.get("at") if isinstance(answer, dict) else None]
-    moments = [moment for moment in map(when, texts) if moment]
-    return max(moments) if moments else None
-
-
-def theirs_later(ours, theirs):
-    mine, other = stamp(ours), stamp(theirs)
-    return bool(other and (mine is None or other > mine))
-
-
-def _changed(base, side):
-    return {key: side.get(key, MISSING) for key in set(base) | set(side)
-            if base.get(key, MISSING) != side.get(key, MISSING)}
-
-
-def merge_item(base, ours, theirs):
-    """Field by field: our change, then theirs; a field both changed goes to the later record."""
-    if not isinstance(ours, dict) or not isinstance(theirs, dict):
-        return theirs if theirs_later(ours, theirs) else ours
-    base = base if isinstance(base, dict) else {}
-    mine, other, out = _changed(base, ours), _changed(base, theirs), dict(base)
-    for key, value in mine.items():
-        if value is MISSING:
-            out.pop(key, None)
-        else:
-            out[key] = value
-    for key, value in other.items():
-        if key in mine and mine[key] != value and not theirs_later(ours, theirs):
-            value = mine[key]
-        if value is MISSING:
-            out.pop(key, None)
-        else:
-            out[key] = value
-    return out
 
 
 def values(store, spec, paths):
@@ -78,12 +27,14 @@ def changed_paths(store, base, side):
 
 
 def merge_changes(store, base, local, other):
-    """What to lay over the other side's tree: our changes, merged where both sides changed a file."""
+    """What to lay over the other side's tree: our changes, merged key by key where both sides changed a file.
+    Returns (changes, notes): the notes name what a merge left out."""
     ours = set(changed_paths(store, base, local))
     theirs = set(changed_paths(store, base, other))
     paths = sorted(ours | theirs)
     mine, other_side, before = values(store, local, paths), values(store, other, paths), values(store, base, paths)
-    out = {}
+    taken = set(store._ls_tree(local)) | set(store._ls_tree(other)) | (set(store._ls_tree(base)) if base else set())
+    notes, out = [], {}
     for path in paths:
         if path not in ours:
             continue
@@ -96,8 +47,12 @@ def merge_changes(store, base, local, other):
         elif path not in mine:
             continue
         else:
-            out[path] = merge_item(before.get(path), mine[path], other_side[path])
-    return out
+            split = split_question(path, before.get(path), mine[path], other_side[path], taken)
+            if split:
+                out[path], out[split[1]] = split[0], split[2]
+            else:
+                out[path] = merge_item(before.get(path), mine[path], other_side[path], notes, path)
+    return out, notes
 
 
 def first_remote(store):
@@ -115,11 +70,18 @@ def remote_url(store, remote):
     return None
 
 
-def push_blocked(store):
-    """Why this project must not be pushed, or None."""
-    settings = store.read("board.json") or {}
-    if settings.get("push", True) is False:
+def push_blocked(store, sha):
+    """Why this very commit must not be pushed, or None: push is read from it, the visibility from the state."""
+    settings = values(store, sha, ["board.json"]).get("board.json") or {}
+    flag = settings.get("push", True)
+    if not isinstance(flag, bool):
+        return "push is not true or false in board.json"
+    if flag is False:
         return "push is off in board.json"
+    may_push = getattr(project, "may_push", None)
+    if callable(may_push):
+        allowed, why = may_push(store.project)
+        return None if allowed else (why or "the project may not be pushed")
     record = project.read_json(os.path.join(project.paths()["home"], "projects", store.project.id + ".json"), None)
     public = record.get("public") if isinstance(record, dict) else None
     if public is True:
@@ -151,6 +113,7 @@ def fetch_record(store, remote, names):
             return None, None, "the remote cannot be reached: %s" % _why(text)
         sha = store._rev_parse(REMOTE_REF)
         if sha and store._is_record(sha):
+            store._fetched = name
             return name, sha, None
         if sha:
             forget(store)
@@ -173,16 +136,20 @@ def merge_base(store, local, other):
 
 def merge_commit(store, name, local, other):
     base = merge_base(store, local, other)
-    tree = store._write_tree(other, merge_changes(store, base, local, other))
-    commit = store._commit(tree, [local, other], "board: merge the remote record")
+    changes, notes = merge_changes(store, base, local, other)
+    new_tree = store._write_tree(other, changes)
+    message = "board: merge the remote record"
+    if notes:
+        message += "\n\nLeft out, the other side was later:\n" + "\n".join("- " + note for note in notes[:20])
+    commit = store._commit(new_tree, [local, other], message)
     return store._update_ref("refs/heads/" + name, commit, local)
 
 
-def push(store, url, ref):
+def push(store, url, sha, ref):
     """None when the push went through, else what git said; the address lives in the environment only."""
     env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "remote.%s.url" % PUSH_REMOTE, "GIT_CONFIG_VALUE_0": url}
     try:
-        result = store._git(["push", PUSH_REMOTE, "%s:%s" % (ref, ref)], env=env, timeout=60)
+        result = store._git(["push", PUSH_REMOTE, "%s:%s" % (sha, ref)], env=env, timeout=60)
     except project.GitError as exc:
         return str(exc)
     if result.returncode == 0:
@@ -219,18 +186,22 @@ def _exchange(store):
     url = remote_url(store, remote) if remote else None
     if not url:
         return "local only: there is no remote"
-    branch = store.branch()
-    names = [branch] if branch else (["project-board"] if store._exists("board") else ["board", "project-board"])
     why = None
     for _ in range(10):
+        store._name = store._remote = None
+        _local, remote_name = store._locate()
+        names = [remote_name] if remote_name else list(NAMES)
         fetched, other, problem = fetch_record(store, remote, names)
         if problem:
             return "local only: " + problem
-        name = fetched or branch
-        ref = "refs/heads/" + name if name else None
-        local = store._rev_parse(ref) if ref else None
+        name = store._write_name()  # whose branch it is, looked up again on every round
+        ref = "refs/heads/" + name
+        local = store._rev_parse(ref)
+        if local and not store._is_record(local):
+            return "failed: a branch %s that is not ours is in the way" % name
+        target = "refs/heads/" + (fetched or remote_name or name)
         if not local and not other:
-            known = store.head() if name else None
+            known = store.head()
             if not known or not store._update_ref(ref, known, None):
                 return "local only: there is no record yet"
             local = known
@@ -244,11 +215,16 @@ def _exchange(store):
             store._update_ref(ref, other, local)
             return "same"
         if other and not is_ancestor(store, other, local) and not merge_commit(store, name, local, other):
-            continue  # the remote is behind us: nothing to merge, only to push
-        blocked = push_blocked(store)
+            continue  # the branch moved: nothing to merge yet, go round again
+        sha = store._rev_parse(ref)
+        if not sha:
+            return "failed: the record branch %s is gone" % name
+        blocked = push_blocked(store, sha)
         if blocked:
             return "local only: " + blocked
-        text = push(store, url, ref)
+        if store._rev_parse(ref) != sha:
+            continue  # the branch moved meanwhile: go round again
+        text = push(store, url, sha, target)
         if text is None:
             return "pushed"
         why = _why(text)

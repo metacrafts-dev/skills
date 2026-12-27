@@ -6,8 +6,10 @@ import engine
 from engine import cli, project as project_mod
 STORE_DATA = {}; INBOX = []; WAKE = []; SYNC_CALLS = []; SYNC_ALL = []; SETUP_RUN = []; SHARE_CALLS = []
 TIMER_STATE = {"kind": "user", "active": True, "last": None}
+def fake_put(pid, repo, op, args, by):
+    INBOX.append({"id": "%04d.json" % len(INBOX), "project": pid, "repo": repo, "op": op, "args": copy.deepcopy(args), "by": by})
 class FakeStore:
-    def __init__(self, project): self.project = project; self.data = STORE_DATA.setdefault(project.id, {"branch": None, "files": {}})
+    def __init__(self, project): self.project = project; self.data = STORE_DATA.setdefault(project.id, {"branch": None, "files": {}}); self.blocked = None
     def branch(self): return self.data.get("branch")
     def head(self): return "0" * 40 if self.branch() else None
     def read(self, path): return copy.deepcopy(self.data["files"].get(path))
@@ -15,12 +17,15 @@ class FakeStore:
     def log(self, limit=20): return []
     def at(self, moment): return None
     def writable(self): return True
-    def change(self, fn, message):
+    def change(self, fn, message, trailers=""):
         changes, result = fn(self.read)
         for path, value in changes.items():
             if value is None: self.data["files"].pop(path, None)
             else: self.data["files"][path] = copy.deepcopy(value)
-        self.data.setdefault("commits", []).append(message); return result
+        self.data.setdefault("commits", []).append((str(message) + "\n" + str(trailers)).strip()); return result
+    def filed(self, entry_id):
+        line = "Request: " + str(entry_id)
+        return any(line in str(text).splitlines() for text in self.data.get("commits", []))
 class ClosedStdin:
     def isatty(self): return False
     def read(self): raise ValueError("closed")
@@ -44,7 +49,7 @@ class CliTest(BoardTest):
         SETUP_RUN.clear(); SHARE_CALLS.clear(); TIMER_STATE.update({"kind": "user", "active": True, "last": None})
         self.engine = engine; self._saved_modules = {}; self._saved_attrs = {}
         self.store_mod = self._install("store", Store=FakeStore)
-        self.inbox_mod = self._install("inbox", put=lambda pid, repo, op, args, by: INBOX.append({"project_id": pid, "repo": repo, "op": op, "args": copy.deepcopy(args), "by": by}), take=lambda pid: [e for e in INBOX if e["project_id"] == pid])
+        self.inbox_mod = self._install("inbox", put=fake_put, take=lambda pid: [e for e in INBOX if e["project"] == pid])
         self.sync_mod = self._install("sync", wake=lambda project: WAKE.append(project.id), sync=lambda project, by, force=False: SYNC_CALLS.append((project.id, by, force)) or {"ok": True}, sync_all=lambda: SYNC_ALL.append(True))
         self.setup_mod = self._install("setup", run=lambda cwd: SETUP_RUN.append(cwd) or ["made board branch", "already there timer"])
         self.share_mod = self._install("share", share=lambda port=8088, off=False: SHARE_CALLS.append((port, off)) or (["stopped"] if off else ["http://example.invalid:8088"]))
@@ -271,4 +276,143 @@ class CliTest(BoardTest):
         result = subprocess.run([BOARD, "help"], capture_output=True, text=True, env=env, timeout=20); self.assertIn("## Project board", result.stdout)
         project_mod.write_json(os.path.join(self.home, "engine.json"), {"path": SKILL_ROOT})
         result = subprocess.run([BOARD, "help"], capture_output=True, text=True, env=env, timeout=20); self.assertIn("## Project board", result.stdout)
+    def race(self, path, **fields):
+        """Another agent changes the record just before the transaction reads it."""
+        real = FakeStore.change
+        def change(store_self, fn, message, trailers=""):
+            STORE_DATA[store_self.project.id]["files"].setdefault(path, {}).update(fields)
+            return real(store_self, fn, message, trailers)
+        return mock.patch.object(FakeStore, "change", change)
+    def ask_one(self, **extra):
+        code, out = self.run_cli(["ask", "-"], stdin=io.StringIO(json.dumps(decision(**extra)))); self.assertEqual(code, 0, out); return out
+    def test_a_request_that_was_filed_before_is_not_filed_again(self):
+        self.make_board()
+        with mock.patch.object(FakeStore, "writable", return_value=False):
+            code, out = self.run_cli(["note", "Once only"]); self.assertEqual(code, 0, out)
+        entry = INBOX[-1]
+        self.assertEqual(cli.apply(self.project, entry), out.splitlines())
+        commits = STORE_DATA[self.project.id]["commits"]
+        self.assertTrue(any("Request: " + entry["id"] in text for text in commits), commits)
+        self.assertEqual(cli.apply(self.project, entry), ["Already filed: %s." % entry["id"]])
+        self.assertEqual(len(STORE_DATA[self.project.id]["commits"]), len(commits))
+    def test_an_answer_is_refused_when_the_question_changed_meanwhile(self):
+        self.make_board(); self.ask_one()
+        with self.race("decisions/pick-store.json", ask="Approve B instead?"):
+            code, out = self.run_cli(["answer", "pick-store", "a", "--words", "yes"])
+        self.assertEqual(code, 1)
+        self.assertIn("The question changed meanwhile. It now asks: Approve B instead?", out)
+        self.assertIn("board show pick-store", out)
+        item = self.record("decisions/pick-store.json")
+        self.assertIsNone(item["answer"]); self.assertEqual(item["state"], "waiting")
+        code, out = self.run_cli(["answer", "pick-store", "a", "--words", "yes"]); self.assertEqual(code, 0, out)
+        self.assertEqual(self.record("decisions/pick-store.json")["answer"]["words"], "yes")
+    def test_set_and_done_on_a_question_carry_the_revision_too(self):
+        self.make_board(); self.ask_one()
+        with self.race("decisions/pick-store.json", ask="Something else?"):
+            code, out = self.run_cli(["set", "pick-store", "undo=hard"]); self.assertEqual(code, 1); self.assertIn("changed meanwhile", out)
+        self.assertEqual(self.record("decisions/pick-store.json")["undo"], "easy")
+        code, out = self.run_cli(["answer", "pick-store", "a", "--words", "yes"]); self.assertEqual(code, 0, out)
+        with self.race("decisions/pick-store.json", ask="Something else again?"):
+            code, out = self.run_cli(["done", "pick-store"]); self.assertEqual(code, 1); self.assertIn("changed meanwhile", out)
+        self.assertEqual(self.record("decisions/pick-store.json")["state"], "answered")
+    def test_a_queued_change_is_rejected_when_the_field_changed_meanwhile(self):
+        self.make_board(); board = STORE_DATA[self.project.id]["files"]["board.json"]
+        with mock.patch.object(FakeStore, "writable", return_value=False):
+            code, out = self.run_cli(["set", "board", "limits.questionHours:=48"]); self.assertEqual(code, 0, out)
+            entry = INBOX[-1]
+            self.assertEqual(entry["args"]["expected"], {"board.json": {"limits.questionHours": 24}})
+            code, out = self.run_cli(["part", "-"], stdin=io.StringIO(json.dumps({"id": "p1", "name": "Part one", "note": "from the sandbox"}))); self.assertEqual(code, 0, out)
+            part_entry = INBOX[-1]
+            self.assertEqual(part_entry["args"]["expected"], {"parts/p1.json": {"id": "absent"}})
+        board["limits"]["questionHours"] = 12
+        with self.assertRaises(ValueError) as caught:
+            cli.apply(self.project, entry["op"], entry["args"], entry["by"])
+        self.assertIn("changed meanwhile: limits.questionHours", str(caught.exception))
+        self.assertEqual(board["limits"]["questionHours"], 12)
+        STORE_DATA[self.project.id]["files"]["parts/p1.json"] = {"id": "p1", "name": "Part one", "note": "from the live board", "steps": [], "state": "idea"}
+        with self.assertRaises(ValueError) as caught:
+            cli.apply(self.project, part_entry["op"], part_entry["args"], part_entry["by"])
+        self.assertIn("changed meanwhile: id", str(caught.exception))
+        self.assertEqual(self.record("parts/p1.json")["note"], "from the live board")
+        board["limits"]["questionHours"] = 24
+        cli.apply(self.project, entry["op"], entry["args"], entry["by"])
+        self.assertEqual(self.record("board.json")["limits"]["questionHours"], 48)
+    def test_a_queued_note_gets_a_new_free_id(self):
+        self.make_board()
+        with mock.patch.object(FakeStore, "writable", return_value=False):
+            code, out = self.run_cli(["note", "Owner wants tests"]); self.assertEqual(code, 0, out)
+        self.assertEqual(out, "Saved: note owner-wants-tests.")
+        entry = INBOX[-1]; self.assertEqual(entry["args"]["id"], "owner-wants-tests")
+        STORE_DATA[self.project.id]["files"]["notes/owner-wants-tests.json"] = {"id": "owner-wants-tests", "kind": "note", "text": "something else", "at": "2026-01-01T00:00:00+00:00", "by": "x", "done": None}
+        self.assertEqual(cli.apply(self.project, entry["op"], entry["args"], entry["by"]), ["Saved: note owner-wants-tests-2."])
+        self.assertEqual(self.record("notes/owner-wants-tests.json")["text"], "something else")
+        self.assertEqual(self.record("notes/owner-wants-tests-2.json")["text"], "Owner wants tests")
+    def test_a_queued_entry_carries_the_id_it_told_the_agent(self):
+        self.make_board()
+        with mock.patch.object(FakeStore, "writable", return_value=False):
+            code, out = self.run_cli(["ask", "-"], stdin=io.StringIO(json.dumps(decision(id=None, ask="Which store?")))); self.assertEqual(code, 0, out)
+        told = out.split()[1].rstrip(".")
+        entry = INBOX[-1]; self.assertEqual(entry["args"]["raw"]["id"], told)
+        cli.apply(self.project, entry["op"], entry["args"], entry["by"])
+        self.assertIsNotNone(self.record("decisions/%s.json" % told))
+    def test_a_failed_read_is_an_error_not_an_empty_record(self):
+        self.make_board()
+        STORE_DATA[self.project.id]["files"]["notes/ship-now.json"] = {"id": "ship-now", "kind": "note", "text": "Ship now!", "at": "2026-01-01T00:00:00+00:00", "by": "tester", "done": None}
+        real_read, real_all = FakeStore.read, FakeStore.all
+        def read(store_self, path):
+            if str(path).startswith("notes/"): raise RuntimeError("git failed")
+            return real_read(store_self, path)
+        def all_(store_self, prefix=""):
+            if str(prefix).startswith("notes/"): raise RuntimeError("git failed")
+            return real_all(store_self, prefix)
+        with mock.patch.object(FakeStore, "read", read), mock.patch.object(FakeStore, "all", all_):
+            code, out = self.run_cli(["note", "Ship now?"])
+        self.assertEqual(code, 1); self.assertIn("git failed", out)
+        self.assertEqual(self.record("notes/ship-now.json")["text"], "Ship now!")
+        self.assertIsNone(self.record("notes/ship-now-2.json"))
+    def test_part_for_an_existing_id_keeps_what_the_form_leaves_out(self):
+        self.make_board()
+        code, out = self.run_cli(["part", "-"], stdin=io.StringIO(json.dumps({"id": "p1", "name": "Part one", "steps": ["one"], "note": "keep"}))); self.assertEqual(code, 0, out)
+        code, out = self.run_cli(["set", "p1", 'bug:={"what": "boom", "since": "2026-01-01T00:00:00+00:00"}']); self.assertEqual(code, 0, out)
+        code, out = self.run_cli(["part", "-"], stdin=io.StringIO(json.dumps({"id": "p1", "name": "Part one, renamed"}))); self.assertEqual(code, 0, out)
+        item = self.record("parts/p1.json")
+        self.assertEqual(item["name"], "Part one, renamed"); self.assertEqual(item["note"], "keep"); self.assertEqual(item["bug"]["what"], "boom")
+        self.assertEqual(item["steps"], [{"name": "one"}])
+        code, out = self.run_cli(["part", "-"], stdin=io.StringIO(json.dumps({"id": "p1", "name": "Part one", "note": None, "bug": None}))); self.assertEqual(code, 0, out)
+        item = self.record("parts/p1.json")
+        self.assertEqual(item["note"], ""); self.assertIsNone(item["bug"]); self.assertEqual(item["steps"], [{"name": "one"}])
+    def test_push_false_is_read_as_a_boolean(self):
+        self.make_board()
+        code, out = self.run_cli(["set", "board", "push=false"]); self.assertEqual(code, 0, out)
+        self.assertIs(self.record("board.json")["push"], False)
+        code, out = self.run_cli(["set", "board", "push=true"]); self.assertEqual(code, 0, out); self.assertIs(self.record("board.json")["push"], True)
+        code, out = self.run_cli(["set", "board", "push=maybe"]); self.assertEqual(code, 1)
+    def test_a_branch_open_in_a_working_folder_saves_for_later(self):
+        self.make_board()
+        def blocked(store_self):
+            store_self.blocked = "the branch board is open in a working folder. Switch that folder to another branch."
+            return False
+        with mock.patch.object(FakeStore, "writable", blocked):
+            code, out = self.run_cli(["note", "Later please"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "Saved for later: the branch board is open in a working folder. Switch that folder to another branch.")
+        self.assertEqual(len(INBOX), 1); self.assertIsNone(self.record("notes/later-please.json"))
+    def test_check_does_not_nag_about_a_question_that_can_wait(self):
+        self.make_board(); state = self.project.state_dir; now = project_mod.now()
+        project_mod.write_json(os.path.join(state, "sync.json"), {"at": now})
+        project_mod.write_json(os.path.join(state, "sources", "git.json"), {"at": now, "facts": {"branches": []}})
+        import datetime
+        asked = (datetime.datetime.fromisoformat(now) - datetime.timedelta(days=2)).isoformat()
+        old = decision(id="can-wait", ask="Is FOO ready?"); old.pop("options"); old["missing"] = []; old["state"] = "waiting"; old["asked"] = asked
+        STORE_DATA[self.project.id]["files"]["decisions/can-wait.json"] = old
+        old["later"] = True
+        code, out = self.run_cli(["check"]); self.assertEqual((code, out), (0, "Nothing is due."))
+        checks = os.path.join(state, "checks.json")
+        old["later"] = False; project_mod.write_json(checks, {})
+        code, out = self.run_cli(["check"]); self.assertIn("not confirmed", out)
+        old["later"] = True; old["asked"] = (datetime.datetime.fromisoformat(now) - datetime.timedelta(days=8)).isoformat(); project_mod.write_json(checks, {})
+        code, out = self.run_cli(["check"]); self.assertIn("not confirmed", out)
+        self.ask_one()
+        code, out = self.run_cli(["set", "pick-store", "later:=true"]); self.assertEqual(code, 0, out)
+        self.assertIs(self.record("decisions/pick-store.json")["later"], True)
 if __name__ == "__main__": unittest.main()

@@ -1,5 +1,6 @@
 """Tests for lists, guesses, lessons and reports adapters."""
 import datetime, json, os
+from unittest import mock
 from tests.base import BoardTest
 from engine import project
 from engine.adapters import guesses, lessons, lists, reports
@@ -106,7 +107,8 @@ class GuessesTest(_Base):
             {"file": "notes/local.txt", "pattern": r"TODO:\s*(.+?)\s+@\s", "title": "Local list", "minutes": 7 * 24 * 60},
             {"file": outside, "pattern": r"Q:\s*(.+?)\s+@\s", "title": "Outside list", "minutes": 60, "url": "https://example.com/notes"},
         ]
-        result = guesses.collect(self.proj(repo), {"readRefs": ["main"], "guesses": specs}, None)
+        with mock.patch.object(project, "allowed", side_effect=lambda p, path: path == os.path.realpath(outside), create=True):
+            result = guesses.collect(self.proj(repo), {"readRefs": ["main"], "guesses": specs}, None)
         titles = [row["title"] for row in result["guesses"]]
         self.assertIn("Should we buy the lamp?", titles)
         self.assertIn("Should we keep the old printer?", titles)
@@ -121,7 +123,8 @@ class GuessesTest(_Base):
         self.assertEqual(by_title["Should we keep the newer item?"]["url"], "https://example.com/notes")
         self.assertTrue(by_title["Should we buy the lamp?"]["why"])
         self.assertEqual(len({row["key"] for row in result["guesses"]}), len(result["guesses"]))
-        self.assertTrue(guesses.detect(self.proj(repo), {"readRefs": ["main"], "guesses": specs}))
+        with mock.patch.object(project, "allowed", side_effect=lambda p, path: path == os.path.realpath(outside), create=True):
+            self.assertTrue(guesses.detect(self.proj(repo), {"readRefs": ["main"], "guesses": specs}))
 
     def test_newest_200_lines_and_cut_140(self):
         repo = self.repo()

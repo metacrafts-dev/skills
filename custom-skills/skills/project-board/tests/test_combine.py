@@ -289,4 +289,17 @@ class OddInput(base.BoardTest):
         fx = facts(git=git(branches=[branch("feat/7")], worktrees=[tree("feat/7", dirty=True)], commits24h=3),
                    agents={"agents": [{"tool": "claude", "cwd": "/home/someone/work/feat/7", "branch": "feat/7", "status": "working", "movedAt": ago(0.1)}]},
                    testlogs={"runs": [{"name": "unit", "at": ago(1), "ok": False, "commit": "sha-feat/7", "path": "/home/someone/logs/unit.log"}]})
-        self.assertNotIn("/home/someone", repr(page_of(part("a", tickets=[7]), fx)))
+        page = page_of(part("a", tickets=[7]), fx)
+        self.assertNotIn("/home/someone", repr(page))
+        import os
+        from engine import project, render
+        repo = self.repo()
+        found = project.find(repo)
+        project.register(found, "tester")
+        render.write(found, page, {}, fx)
+        data_root = os.path.join(found.site_dir, "data")
+        for root, _dirs, names in os.walk(data_root):
+            for name in names:
+                path = os.path.join(root, name)
+                with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                    self.assertNotIn("/home/someone", handle.read(), path)

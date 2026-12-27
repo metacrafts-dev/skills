@@ -8,5 +8,6 @@
   "undo": "easy, hard or never",
   "blocks": "part ids that wait for this",
   "about": "tickets, documents or links it is about",
-  "home": "where it also stands (optional)"
+  "home": "where it also stands (optional)",
+  "later": "true when it can wait: not urgent, blocks nothing soon"
 }

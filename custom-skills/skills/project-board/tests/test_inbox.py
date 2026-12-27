@@ -9,7 +9,7 @@ from engine import inbox, project
 
 
 class InboxTest(BoardTest):
-    def test_put_take_and_ids(self):
+    def test_put_take_finish_and_ids(self):
         repo = self.repo()
         found = project.find(repo)
         project.register(found, "tester")
@@ -33,11 +33,15 @@ class InboxTest(BoardTest):
         self.assertEqual(ask["by"], "tester")
         self.assertEqual(ask["repo"], repo)
         self.assertRegex(ask["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertEqual(sorted(os.listdir(folder)), names)  # take leaves the files in place
+        for item in taken:
+            inbox.finish(item)
         self.assertEqual(inbox.take(found.id), [])
         self.assertEqual(inbox.ids(), [other])
         request = inbox.take(other)[0]
         self.assertEqual(request["op"], "setup")
         self.assertEqual(request["repo"], repo)
+        inbox.finish(request)
         self.assertEqual(inbox.ids(), [])
         self.assertEqual(os.listdir(folder), [])
         self.assertEqual(inbox.take("c" * 12), [])
@@ -51,6 +55,40 @@ class InboxTest(BoardTest):
             inbox.put(pid, repo, "note", {"n": number}, "tester")
         taken = inbox.take(pid)
         self.assertEqual([item["args"]["n"] for item in taken], [0, 1, 2, 3, 4])
+        self.assertEqual([item["id"] for item in taken], sorted(item["id"] for item in taken))
+        self.assertEqual(inbox.take(pid), taken)  # nothing was removed: a refresh that dies loses nothing
+
+    def test_an_entry_stays_until_it_is_finished(self):
+        repo = self.repo()
+        pid = "a" * 12
+        inbox.put(pid, repo, "note", {"text": "one"}, "tester")
+        inbox.put(pid, repo, "note", {"text": "two"}, "tester")
+        taken = inbox.take(pid)
+        self.assertEqual([item["args"]["text"] for item in taken], ["one", "two"])
+        self.assertEqual([item["id"] for item in inbox.take(pid)], [item["id"] for item in taken])
+        inbox.finish(taken[0])
+        self.assertEqual([item["args"]["text"] for item in inbox.take(pid)], ["two"])
+        self.assertEqual(len(os.listdir(os.path.join(self.inbox, pid))), 1)
+
+    def test_reject_moves_the_entry_to_bad_with_the_reason(self):
+        repo = self.repo()
+        pid = "b" * 12
+        inbox.put(pid, repo, "set", {"id": "p1"}, "tester")
+        entry = inbox.take(pid)[0]
+        self.assertEqual(entry["id"], sorted(os.listdir(os.path.join(self.inbox, pid)))[0])
+        path = inbox.reject(entry, "changed meanwhile: note")
+        self.assertTrue(path.startswith(os.path.join(self.inbox, pid, "bad") + os.sep))
+        data = project.read_json(path, {})
+        self.assertEqual(data["why"], "changed meanwhile: note")
+        self.assertEqual(data["op"], "set")
+        self.assertEqual(data["id"], entry["id"])
+        self.assertEqual(data["args"], {"id": "p1"})
+        self.assertEqual(inbox.take(pid), [])
+        self.assertEqual(inbox.ids(), [])
+        inbox.put(pid, repo, "note", {"text": "old form"}, "tester")
+        name, request = sorted(os.listdir(os.path.join(self.inbox, pid)))[0], {"op": "note"}
+        inbox.reject(pid, name, request, "old form")
+        self.assertEqual(inbox.take(pid), [])
 
     def test_a_folder_that_is_not_ours_is_refused(self):
         pid = "c" * 12
@@ -113,6 +151,8 @@ class InboxTest(BoardTest):
         os.symlink(planted, os.path.join(folder, "20200101T000000000002-00000003.json"))
         taken = inbox.take(pid)
         self.assertEqual([item["args"] for item in taken], [{"id": "q1"}])
+        for item in taken:
+            inbox.finish(item)
         bad = os.path.join(folder, "bad")
         self.assertEqual(os.stat(bad).st_mode & 0o777, 0o700)
         self.assertEqual(sorted(os.listdir(bad)), ["20200101T000000000000-00000001.json",

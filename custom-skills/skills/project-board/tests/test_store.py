@@ -275,5 +275,103 @@ class ReadWriteTest(StoreCase):
         self.assertTrue(s.writable())
 
 
+    def test_a_remote_ref_that_only_ends_with_the_name_is_not_ours(self):
+        repo = self.repo()
+        s = self.open_store(repo)
+        s.create(settings())
+        head = s.head()
+        self._git(repo, "update-ref", "refs/heads/elsewhere", head)
+        self._git(repo, "update-ref", "-d", "refs/heads/board")
+        self._git(repo, "update-ref", "refs/remotes/origin/feature/board", head)
+        fresh = self.open_store(repo)
+        self.assertIsNone(fresh.branch())
+        self.assertIsNone(fresh.head())
+        self.assertEqual(fresh.all(), {})
+
+    def test_a_foreign_local_board_with_our_remote_board_works_on_project_board(self):
+        repo = self.repo()
+        s = self.open_store(repo)
+        s.create(settings())
+        s.change(lambda read: ({"notes/a.json": note("a")}, None), "note a")
+        self.assertEqual(s.exchange(), "pushed")
+        self._git(repo, "fetch", "-q", "origin", "+refs/heads/board:refs/remotes/origin/board")  # what a clone has
+        tree = self._git(repo, "rev-parse", "HEAD^{tree}").strip()
+        foreign = self._git(repo, "commit-tree", tree, "-m", "somebody else's board").strip()
+        self._git(repo, "update-ref", "refs/heads/board", foreign)
+        fresh = self.open_store(repo)
+        self.assertEqual(fresh.branch(), "project-board")
+        fresh.change(lambda read: ({"notes/b.json": note("b")}, None), "note b")
+        self.assertEqual(self._git(repo, "rev-parse", "refs/heads/board").strip(), foreign)
+        self.assertEqual(self._git(repo, "rev-parse", "refs/heads/project-board").strip(), fresh.head())
+        self.assertEqual(fresh.exchange(), "pushed")
+        self.assertEqual(self._git(repo, "rev-parse", "refs/heads/board").strip(), foreign)
+        self.assertEqual(self._git(self.remote_of(repo), "rev-parse", "refs/heads/board").strip(), fresh.head())
+        self.assertEqual(sorted(fresh.all("notes/")), ["notes/a.json", "notes/b.json"])
+
+    def test_the_record_branch_open_in_a_working_folder_is_not_written(self):
+        repo = self.repo()
+        s = self.open_store(repo)
+        s.create(settings())
+        self.assertTrue(s.writable())
+        self.assertIsNone(s.blocked)
+        self.worktree(repo, "board")
+        self.assertFalse(s.writable())
+        self.assertEqual(s.blocked, "the branch board is open in a working folder. Switch that folder to another branch.")
+        with self.assertRaises(store.Blocked):
+            s.change(lambda read: ({"notes/n1.json": note("n1")}, None), "note n1")
+        self.assertIsNone(s.read("notes/n1.json"))
+        self.assertEqual(self._git(repo, "rev-parse", "refs/heads/board").strip(), s.head())
+
+    def test_a_symbolic_record_branch_is_not_written(self):
+        repo = self.repo()
+        s = self.open_store(repo)
+        s.create(settings())
+        head = s.head()
+        self._git(repo, "update-ref", "refs/heads/real-board", head)
+        self._git(repo, "symbolic-ref", "refs/heads/board", "refs/heads/real-board")
+        fresh = self.open_store(repo)
+        self.assertFalse(fresh.writable())
+        self.assertIn("link", fresh.blocked)
+        with self.assertRaises(store.Blocked):
+            fresh.change(lambda read: ({"notes/n1.json": note("n1")}, None), "note n1")
+        self.assertEqual(self._git(repo, "rev-parse", "refs/heads/real-board").strip(), head)
+
+    def test_a_path_with_a_newline_does_not_break_the_reads(self):
+        repo = self.repo()
+        s = self.open_store(repo)
+        s.create(settings())
+        s.change(lambda read: ({"notes/n1.json": note("n1")}, None), "note n1")
+        blob = self._git(repo, "hash-object", "-w", "--stdin", input='{"id": "odd"}').strip()
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(self.root, "odd-index"))
+        tree = self._git(repo, "rev-parse", "refs/heads/board^{tree}").strip()
+        subprocess.run(["git", "-C", repo, "read-tree", tree], env=env, check=True, capture_output=True)
+        subprocess.run(["git", "-C", repo, "update-index", "-z", "--add", "--index-info"], env=env, check=True, capture_output=True,
+                       input=("100644 %s\tnotes/od\nd.json\0" % blob).encode("utf-8"))
+        new_tree = subprocess.run(["git", "-C", repo, "write-tree"], env=env, check=True, capture_output=True, text=True).stdout.strip()
+        commit = self._git(repo, "commit-tree", new_tree, "-p", s.head(), "-m", "odd").strip()
+        self._git(repo, "update-ref", "refs/heads/board", commit)
+        self.assertEqual(s.read("notes/n1.json"), note("n1"))
+        self.assertEqual(s.read("board.json"), settings())
+        with self.assertRaises(ValueError):
+            store.record_path("notes/od\nd.json")
+        with self.assertRaises(ValueError):
+            s.change(lambda read: ({"notes/x\x01y.json": note("x")}, None), "bad path")
+
+    def test_a_request_is_filed_once(self):
+        from engine import cli
+        repo = self.repo()
+        found = self.register(repo)
+        s = store.Store(found)
+        s.create(settings())
+        args = {"text": "from the inbox", "now": "2026-01-01T00:00:00+00:00"}
+        cli.apply(found, "note", args, "tester", {"id": "e1.json"})
+        self.assertEqual(sorted(s.all()), ["board.json", "notes/from-the-inbox.json"])
+        self.assertIn("Request: e1.json", self._git(repo, "log", "-1", "--format=%B", "refs/heads/board"))
+        head = s.head()
+        self.assertEqual(cli.apply(found, "note", args, "tester", {"id": "e1.json"}), ["Already filed: e1.json."])
+        self.assertEqual(s.head(), head)
+        self.assertFalse(s.filed("e2.json"))
+
+
 if __name__ == "__main__":
     unittest.main()

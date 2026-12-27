@@ -177,6 +177,12 @@ def _moved_parts(parts, sources, checks):
                 seen.add(pid)
                 break
     return moved
+def _can_wait(row, checks, now_dt):
+    """A question marked later can wait: check does not nag about it for 7 days."""
+    if row.get("later") is not True:
+        return False
+    age = _age_minutes(_newest(_stamp_at(checks, row.get("id")), row.get("asked")), now_dt)
+    return age is not None and age <= 7 * 24 * 60
 def run(project, store, now=None, by=None):
     now = now or project_mod.now()
     by = by or project_mod.tool()
@@ -203,6 +209,8 @@ def run(project, store, now=None, by=None):
     waiting = sorted([d for d in decisions if d.get("state") == "waiting"], key=lambda d: str(d.get("asked") or ""))
     listed = set()
     for row in waiting:
+        if _can_wait(row, checks, now_dt):
+            continue
         miss = row.get("missing") if isinstance(row.get("missing"), list) else []
         miss = [str(word) for word in miss if str(word).strip()]
         if miss:
@@ -210,7 +218,7 @@ def run(project, store, now=None, by=None):
                               % (row["id"], ", ".join(miss), row["id"])))
             listed.add(row["id"])
     for row in waiting:
-        if row["id"] in listed:
+        if row["id"] in listed or _can_wait(row, checks, now_dt):
             continue
         age = _age_minutes(_newest(_stamp_at(checks, row["id"]), row.get("asked")), now_dt)
         if age is not None and age > hours * 60:

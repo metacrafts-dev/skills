@@ -3,7 +3,7 @@ import html
 import json
 import os
 
-from . import project as project_mod
+from . import project as project_mod, safe
 
 MAX_ATTEMPTS = 5
 MAX_LINES = 5
@@ -57,15 +57,28 @@ def _conf_quote(text):
     return str(text).replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 
 
-def _send(cfg, text):
-    """Send one HTML message; the token lives only in curl's stdin config."""
-    args = ["-sS", "--max-time", "20", "--config", "-",
-            "--data-urlencode", "chat_id=%s" % cfg["chat"],
-            "--data-urlencode", "parse_mode=HTML",
-            "--data-urlencode", "text=%s" % text]
-    config = 'url = "https://api.telegram.org/bot%s/sendMessage"\n' % _conf_quote(cfg["token"])
+def _clean(text):
+    """Text that goes to Telegram and the dry log never carries a secret."""
+    fn = getattr(safe, "clean", None)
+    if fn is not None:
+        try:
+            value, _hits = fn(text)
+            return value if isinstance(value, str) else str(value)
+        except Exception:
+            pass
+    return "[hidden: looks like a secret]" if safe.looks_secret(text) else text
+
+
+def _send(cfg, text, timeout=25):
+    """Send one HTML message; address, chat id and text all live in curl's stdin config."""
+    args = ["-sS", "--max-time", "20", "--config", "-"]
+    lines = ['url = "https://api.telegram.org/bot%s/sendMessage"' % _conf_quote(cfg["token"]),
+             'data-urlencode = "chat_id=%s"' % _conf_quote(cfg["chat"]),
+             'data-urlencode = "parse_mode=HTML"',
+             'data-urlencode = "text=%s"' % _conf_quote(_clean(text))]
+    config = "\n".join(lines) + "\n"
     try:
-        out = project_mod.run("curl", args, input=config, timeout=25)
+        out = project_mod.run("curl", args, input=config, timeout=max(1, timeout))
     except Exception:
         return False
     low = str(out or "").strip().lower()
@@ -84,7 +97,7 @@ def _question_lines(rows):
     lines = []
     for row in rows[:MAX_LINES]:
         ask = row.get("ask") if isinstance(row, dict) else row
-        lines.append("- " + html.escape(str(ask or ""), quote=False))
+        lines.append("- " + html.escape(_clean(str(ask or "")), quote=False))
     if len(rows) > MAX_LINES:
         lines.append("and %d more" % (len(rows) - MAX_LINES))
     return lines
@@ -102,7 +115,7 @@ def _stopped_message(found, reason, link):
     name = html.escape(str(found.name or found.slug or "project"), quote=False)
     text = "<b>[%s] Updating stopped</b>" % name
     if isinstance(reason, str) and reason.strip():
-        text += "\n" + html.escape(reason.strip(), quote=False)
+        text += "\n" + html.escape(_clean(reason.strip()), quote=False)
     if link:
         text += "\n" + link
     return text
@@ -125,7 +138,7 @@ def _load(path):
     return {"questions": clean, "stopped": stopped}
 
 
-def ring(found, waiting, stopped):
+def ring(found, waiting, stopped, timeout=None):
     """Ring the owner for new waiting questions and a stopped refresh."""
     state_dir = found.state_dir
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
@@ -138,10 +151,11 @@ def ring(found, waiting, stopped):
         qid = str(row.get("id"))
         asked = row.get("asked") or row.get("at")
         current[qid] = asked
+        later = bool(row.get("later"))
         entry = state["questions"].get(qid)
         if entry is None or entry.get("asked") != asked:
-            state["questions"][qid] = {"asked": asked, "done": first, "tries": 0}
-        elif first:
+            state["questions"][qid] = {"asked": asked, "done": bool(first and not later), "tries": 0}
+        elif first and not later:
             entry["done"] = True
     stop_key = None
     if stopped:
@@ -167,12 +181,12 @@ def ring(found, waiting, stopped):
         if entry.get("done") or entry.get("tries", 0) >= MAX_ATTEMPTS:
             continue
         row = next((item for item in rows if str(item.get("id")) == qid), None)
-        if row is not None:
+        if row is not None and not row.get("later"):
             pending.append(row)
     sent = 0
     failed = False
     if pending:
-        if _send(cfg, _question_message(found, pending, cfg["link"])):
+        if _send(cfg, _question_message(found, pending, cfg["link"]), timeout or 25):
             sent += 1
             for row in pending:
                 state["questions"][str(row.get("id"))]["done"] = True
@@ -185,7 +199,7 @@ def ring(found, waiting, stopped):
                     entry["done"] = True
     stop = state["stopped"]
     if stop_key and stop and stop.get("key") == stop_key and not stop.get("done") and stop.get("tries", 0) < MAX_ATTEMPTS:
-        if _send(cfg, _stopped_message(found, stopped, cfg["link"])):
+        if _send(cfg, _stopped_message(found, stopped, cfg["link"]), timeout or 25):
             sent += 1
             stop["done"] = True
         else:

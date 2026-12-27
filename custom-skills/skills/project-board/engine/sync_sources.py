@@ -1,5 +1,5 @@
 """Which sources run in a refresh, with which settings, and what they answered (guides/design.md, section 5)."""
-import importlib, os, queue, threading, time
+import importlib, importlib.util, json, os, queue, signal, subprocess, sys, threading, time
 from datetime import datetime, timezone
 from . import project as P
 
@@ -54,6 +54,11 @@ def _drop_source(found, name):
     except OSError: pass
 
 
+def forget(found, name):
+    """Drop the saved answer of one source so the next refresh asks it again."""
+    _drop_source(found, name)
+
+
 def settings(board, raw, name, parts):
     """What an adapter gets: the fields of board.json it reads, its own settings, and for github the record's parts."""
     out = {key: board[key] for key in BOARD_FIELDS if key in board}
@@ -84,25 +89,95 @@ def _plan(found, board, parts, force, now_text):
     return entries, tasks
 
 
+def _board_path():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "board")
+
+
+def _kill(proc):
+    """Kill a process and every child in its process group."""
+    if proc is None: return
+    try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except OSError:
+        try: proc.kill()
+        except OSError: pass
+    try: proc.wait(timeout=1)
+    except Exception: pass
+
+
+def _inline(found, task):
+    mod = task["mod"]
+    try:
+        if task["explicit"] is None and not bool(mod.detect(found, task["settings"])):
+            return {"active": False}
+        before = task["old"].get("facts") if task["old"] else None
+        facts = mod.collect(found, task["settings"], before)
+        if not isinstance(facts, dict): raise ValueError("facts must be a dict")
+        return {"active": True, "facts": facts}
+    except BaseException as exc:
+        return {"error": str(exc) or exc.__class__.__name__}
+
+
+def _subprocess(found, task, deadline, slot):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0: return {"error": "out of time"}
+    limit = min(float(ADAPTER_TIMEOUT), remaining)
+    payload = dict(task["settings"])
+    payload["_adapter_protocol"] = 1
+    payload["_before"] = task["old"].get("facts") if task["old"] else None
+    payload["_detect"] = task["explicit"] is None
+    path = getattr(task["mod"], "__file__", None)
+    if path: payload["_module_path"] = path
+    cwd = found.repo if found.repo and os.path.isdir(found.repo) else found.common
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        proc = subprocess.Popen([sys.executable, _board_path(), "_adapter", task["name"]],
+                                cwd=cwd or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+    except OSError as exc:
+        return {"error": str(exc)}
+    slot["proc"] = proc
+    try:
+        out, err = proc.communicate(json.dumps(payload), timeout=max(0.05, limit))
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        timed = remaining >= float(ADAPTER_TIMEOUT)
+        return {"error": ("timed out after %s s" % ADAPTER_TIMEOUT) if timed else "out of time"}
+    except Exception as exc:
+        _kill(proc)
+        return {"error": str(exc) or exc.__class__.__name__}
+    if not out or not out.strip():
+        return {"error": (err or "").strip().splitlines()[-1][:300] if (err or "").strip() else "adapter gave no answer"}
+    try:
+        result = json.loads(out)
+    except ValueError:
+        return {"error": "adapter gave invalid JSON"}
+    if not isinstance(result, dict): return {"error": "adapter gave no object"}
+    if "error" in result: return {"error": str(result.get("error"))}
+    if result.get("active") is False: return {"active": False}
+    facts = result.get("facts")
+    if not isinstance(facts, dict): return {"error": "facts must be a dict"}
+    return {"active": True, "facts": facts}
+
+
 def _run_tasks(found, tasks, deadline):
-    """Run the due adapters, a few at a time; an adapter that fails or takes too long gets an error, never an exception."""
+    """Run the due adapters in their own processes, a few at a time; each is killed at 25 s or the deadline."""
     results, pending, active, inbox = {}, list(tasks), [], queue.Queue()
-    def work(task):
-        mod = task["mod"]
-        try:
-            if task["explicit"] is None and not bool(mod.detect(found, task["settings"])):
-                inbox.put((task["name"], {"active": False})); return
-            before = task["old"].get("facts") if task["old"] else None
-            facts = mod.collect(found, task["settings"], before)
-            if not isinstance(facts, dict): raise ValueError("facts must be a dict")
-            inbox.put((task["name"], {"active": True, "facts": facts}))
-        except BaseException as exc: inbox.put((task["name"], {"error": str(exc) or exc.__class__.__name__}))
+    def work(task, slot):
+        if getattr(task["mod"], "__file__", None):
+            payload = _subprocess(found, task, deadline, slot)
+        else:
+            payload = _inline(found, task)
+        inbox.put((task["name"], payload))
     while pending or active:
         moment = time.monotonic()
         while pending and len(active) < MAX_WORKERS and moment < deadline:
-            task = pending.pop(0); task["start"] = moment
-            task["thread"] = threading.Thread(target=work, args=(task,), daemon=True)
-            task["thread"].start(); active.append(task)
+            task = pending.pop(0)
+            task["start"] = moment
+            task["slot"] = {}
+            task["thread"] = threading.Thread(target=work, args=(task, task["slot"]), daemon=True)
+            task["thread"].start()
+            active.append(task)
         while True:
             try: name, payload = inbox.get_nowait()
             except queue.Empty: break
@@ -110,15 +185,22 @@ def _run_tasks(found, tasks, deadline):
         moment = time.monotonic()
         for task in list(active):
             name = task["name"]
-            if name in results: active.remove(task); continue
+            if name in results:
+                # kill children that might still live in the process group
+                proc = task["slot"].get("proc")
+                if proc is not None and proc.poll() is not None:
+                    try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except OSError: pass
+                active.remove(task); continue
             if moment >= min(task["start"] + ADAPTER_TIMEOUT, deadline):
                 timed = moment - task["start"] >= ADAPTER_TIMEOUT
-                results[name] = {"error": ("timed out after %d s" % ADAPTER_TIMEOUT) if timed else "out of time"}
+                results[name] = {"error": ("timed out after %s s" % ADAPTER_TIMEOUT) if timed else "out of time"}
+                _kill(task["slot"].get("proc"))
                 active.remove(task)
         if not active and pending and time.monotonic() >= deadline:
             for task in pending: results[task["name"]] = {"error": "out of time"}
             pending = []; break
-        if active: time.sleep(0.03)
+        if active or (pending and time.monotonic() < deadline): time.sleep(0.02)
     return results
 
 
@@ -140,6 +222,8 @@ def collect(found, board, parts, force, now_text, deadline):
             else:
                 source = {"facts": result["facts"], "at": now_text, "ok": True, "note": ""}
             _write_source(found, name, source)
+            active[name] = dict(source, _fresh=True) if source.get("ok", True) else source
+            continue
         else:
             if old is None: continue
             source = old

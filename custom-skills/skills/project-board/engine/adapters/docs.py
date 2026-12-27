@@ -97,26 +97,28 @@ def risky(text):
     return False
 
 def detect(project, settings):
-    deny = _board_value(settings, "denyPaths", []) or []
     tree = mdtext.Tree(project, settings)
-    for path, item in tree().items():
-        if path.lower().endswith(".md") and not mdtext.skip_path(path) and not safe.denied(path, deny) and item["mode"] != "120000":
+    for path in tree():
+        if path.lower().endswith(".md") and not mdtext.docs_skip(path):
             return True
     return False
 
 def collect(project, settings, before):
-    deny = _board_value(settings, "denyPaths", []) or []
     tree = mdtext.Tree(project, settings)
     entries, hidden = [], []
+    def is_doc(path): return path.lower().endswith(".md") and not mdtext.docs_skip(path)
+    denied = tree.denied_paths(is_doc)
+    secret_denied = [path for path in denied if safe.denied(path, None)]
+    for path in secret_denied:
+        hidden.append({"path": path, "why": "denied path"})
+    denied_count = len(denied) - len(secret_denied)
+    for path in tree.symlink_paths(is_doc):
+        hidden.append({"path": path, "why": "symlink"})
     for path in sorted(tree()):
         item = tree()[path]
-        if not path.lower().endswith(".md") or mdtext.skip_path(path):
+        if not is_doc(path):
             continue
-        if safe.denied(path, deny):
-            hidden.append({"path": path, "why": "denied path"})
-        elif item["mode"] == "120000":
-            hidden.append({"path": path, "why": "symlink"})
-        elif item["type"] != "blob" or not item["mode"].startswith("100"):
+        if item["type"] != "blob" or not item["mode"].startswith("100"):
             hidden.append({"path": path, "why": "not a file"})
         elif item.get("size") is not None and item["size"] > MAX_BYTES:
             hidden.append({"path": path, "why": "too large"})
@@ -147,4 +149,4 @@ def collect(project, settings, before):
         docs.append({"id": _unique_id(safe.ident(path), used), "title": title,
                      "purpose": purpose(path, title, settings), "line": mdtext.first_useful_sentence(text),
                      "path": path, "ref": ref, "blob": item["blob"], "updated": updated, "risky": risky(text)})
-    return {"docs": docs, "hidden": hidden}
+    return {"docs": docs, "hidden": hidden, "deniedCount": denied_count}

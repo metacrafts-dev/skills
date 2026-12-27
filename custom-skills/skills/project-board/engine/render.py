@@ -2,7 +2,7 @@
 import copy, datetime, json, os, re, shutil
 from . import VERSION, project as P, safe, vtuple
 from .render_docs import doc_text, runbook as _docs, sweep as _sweep, write as _write_docs, write_text as _write_text
-HIDDEN = "[hidden: looks like a secret]"
+HIDDEN = safe.HIDDEN
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ARRAYS = ("waiting", "guesses", "carrying", "decided", "lanes", "parts", "now", "risks", "lists", "tests", "notes", "docs")
 
@@ -10,22 +10,21 @@ def _js_value(value):
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
     return raw.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
-def _clean(value, hits):
+def _clean(value, hits=None):
+    cleaned, found = safe.clean(value)
+    if hits is not None:
+        hits.extend(found)
+    return cleaned
+
+def _no_login(value):
     if isinstance(value, str):
-        if safe.looks_secret(value):
-            hits.append(1)
-            return HIDDEN
-        return value
+        return safe.no_login(value)
     if isinstance(value, list):
-        return [_clean(item, hits) for item in value]
+        return [_no_login(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_no_login(item) for item in value)
     if isinstance(value, dict):
-        out = {}
-        for key, item in value.items():
-            if isinstance(key, str) and safe.looks_secret(key):
-                hits.append(1)
-                key = HIDDEN
-            out[key] = _clean(item, hits)
-        return out
+        return {safe.no_login(key) if isinstance(key, str) else key: _no_login(item) for key, item in value.items()}
     return value
 
 def _data_text(assignments):
@@ -115,6 +114,9 @@ def _read_assignment(path, key):
                 return None
     return None
 
+def _waiting_count(rows):
+    return sum(1 for row in rows if not (isinstance(row, dict) and row.get("later"))) if isinstance(rows, list) else 0
+
 def _project_list(found, meta, count, site):
     rows, seen = [], set()
     candidates = P.registered()
@@ -130,7 +132,7 @@ def _project_list(found, meta, count, site):
         other = _read_assignment(os.path.join(site, item.slug, "data", "meta.js"), "meta") or {}
         waiting = _read_assignment(os.path.join(site, item.slug, "data", "waiting.js"), "waiting")
         rows.append({"slug": item.slug, "name": other.get("project") or item.name,
-                     "waiting": len(waiting) if isinstance(waiting, list) else 0, "generated": other.get("generated")})
+                     "waiting": _waiting_count(waiting), "generated": other.get("generated")})
     rows.sort(key=lambda row: str(row.get("name") or "").lower())
     return rows
 
@@ -147,8 +149,8 @@ def write(found, page, record, facts):
     """Write everything under site/<slug>/ for one refresh."""
     raw = copy.deepcopy(page if isinstance(page, dict) else {})
     raw["docs"], markdown = _docs(raw, facts)
-    hits = []
-    page = _clean(raw, hits)
+    raw = _no_login(raw)
+    page, hits = safe.clean(raw)
     if hits:
         _add_risk(page, "A text was hidden", "looks like a secret")
     site = found.site_dir
@@ -163,12 +165,20 @@ def write(found, page, record, facts):
     meta.setdefault("recordAt", None)
     meta.setdefault("recordBehind", None)
     meta.setdefault("sources", [])
+    meta.setdefault("deniedDocs", 0)
     data = {key: page[key] if key in page else [] for key in ARRAYS}
     data["meta"] = meta
     data["changes"] = page.get("changes") if isinstance(page.get("changes"), list) else []
     data["smaller"] = page.get("smaller") if isinstance(page.get("smaller"), dict) else {"count": 0, "since": None, "text": None}
-    for what, why, label in _write_docs(found, page, facts, markdown, site):
+    settings = record.get("board.json") if isinstance(record, dict) and isinstance(record.get("board.json"), dict) else {}
+    deny = settings.get("denyPaths") if isinstance(settings, dict) else None
+    doc_risks = list(_write_docs(found, page, facts, markdown, site, deny=deny))
+    hidden_docs = {label for what, why, label in doc_risks if what == "A document is hidden" and label}
+    if hidden_docs and isinstance(page.get("docs"), list):
+        page["docs"] = [doc for doc in page["docs"] if not (isinstance(doc, dict) and doc.get("id") in hidden_docs)]
+    for what, why, label in doc_risks:
         _add_risk(page, what, why, label)
+    data["docs"] = page["docs"] if isinstance(page.get("docs"), list) else []
     data["risks"] = page.get("risks") if isinstance(page.get("risks"), list) else []
     for name, text in _files(data).items():
         _write_text(os.path.join(site, "data", name), text)
@@ -179,6 +189,6 @@ def write(found, page, record, facts):
         _write_text(os.path.join(site, "days", today, "data", name), text)
     _sweep(site)
     home = os.path.join(P.paths()["home"], "site")
-    rows = _project_list(found, meta, len(data["waiting"]) if isinstance(data["waiting"], list) else 0, home)
+    rows = _project_list(found, meta, _waiting_count(data["waiting"]), home)
     _write_text(os.path.join(home, "projects.js"), "window.BOARD_PROJECTS = %s;\n" % _js_value(rows))
     return page

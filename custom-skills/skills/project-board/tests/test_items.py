@@ -207,5 +207,63 @@ class ItemsTest(BoardTest):
             items.done(items.part({"id": "empty", "name": "Empty"}, NOW, "tester"), "1", NOW, "tester")
 
 
+    def test_an_id_with_a_newline_is_refused(self):
+        for bad in ("ok\n", "ok\nnot-an-id", "Ok", "a"):
+            with self.subTest(id=bad):
+                with self.assertRaises(ValueError):
+                    items.ask(full_decision(id=bad), {}, NOW, "tester")
+                with self.assertRaises(ValueError):
+                    items.part({"id": bad, "name": "x"}, NOW, "tester")
+                with self.assertRaises(ValueError):
+                    items.note({"id": bad, "text": "x"}, NOW, "tester")
+
+    def test_ask_keeps_a_given_time_that_is_not_in_the_future(self):
+        item, _ = items.ask(full_decision(asked="2026-01-01T08:00:00+00:00"), {}, NOW, "tester")
+        self.assertEqual(item["asked"], "2026-01-01T08:00:00+00:00")
+        for bad in ("2026-01-03T08:00:00+00:00", "not a time", "", 5, None):
+            with self.subTest(asked=bad):
+                item, _ = items.ask(full_decision(asked=bad), {}, NOW, "tester")
+                self.assertEqual(item["asked"], NOW)
+
+    def test_question_later_is_validated(self):
+        item, _ = items.ask(full_decision(later=True), {}, NOW, "tester")
+        self.assertIs(item["later"], True)
+        self.assertNotIn("later", items.ask(full_decision(), {}, NOW, "tester")[0])
+        with self.assertRaises(ValueError):
+            items.ask(full_decision(later="yes"), {}, NOW, "tester")
+        item = items.set_field(item, "later", False)
+        self.assertIs(item["later"], False)
+        with self.assertRaises(ValueError):
+            items.set_field(item, "later", "true")
+
+    def test_part_live_is_validated(self):
+        self.assertEqual(items.part({"id": "p1", "name": "P", "live": "on"}, NOW, "tester")["live"], "on")
+        self.assertEqual(items.part({"id": "p1", "name": "P", "live": "off"}, NOW, "tester")["live"], "off")
+        self.assertIsNone(items.part({"id": "p1", "name": "P", "live": None}, NOW, "tester")["live"])
+        self.assertNotIn("live", items.part({"id": "p1", "name": "P"}, NOW, "tester"))
+        with self.assertRaises(ValueError):
+            items.part({"id": "p1", "name": "P", "live": "maybe"}, NOW, "tester")
+        part = items.set_field(items.part({"id": "p1", "name": "P"}, NOW, "tester"), "live", "off")
+        self.assertEqual(part["live"], "off")
+        with self.assertRaises(ValueError):
+            items.set_field(part, "live", "yes")
+
+    def test_part_for_an_existing_id_keeps_what_the_form_leaves_out(self):
+        old = items.part({"id": "p1", "name": "Part", "steps": ["one"], "note": "keep", "live": "on",
+                          "bug": {"what": "boom", "since": NOW}}, NOW, "tester")
+        new = items.part({"id": "p1", "name": "Part renamed"}, "2026-01-03T10:00:00+00:00", "tester2", old=old)
+        self.assertEqual(new["name"], "Part renamed")
+        self.assertEqual(new["note"], "keep")
+        self.assertEqual(new["live"], "on")
+        self.assertEqual(new["bug"]["what"], "boom")
+        self.assertEqual(new["steps"], [{"name": "one"}])
+        self.assertEqual(new["at"], "2026-01-03T10:00:00+00:00")
+        cleared = items.part({"id": "p1", "name": "Part", "note": None, "bug": None, "live": None}, NOW, "tester", old=old)
+        self.assertEqual(cleared["note"], "")
+        self.assertIsNone(cleared["bug"])
+        self.assertIsNone(cleared["live"])
+        self.assertEqual(cleared["steps"], [{"name": "one"}])
+
+
 if __name__ == "__main__":
     unittest.main()

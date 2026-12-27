@@ -1,6 +1,6 @@
 """Guesses adapter: question-like lines in configured files."""
 import datetime, os, re
-from .. import mdtext, safe
+from .. import filecap, mdtext, safe
 NAME, EVERY = "guesses", 300
 DEFAULT_MINUTES = 7 * 24 * 60
 _ISO = re.compile(r"\b(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?)\b")
@@ -35,14 +35,18 @@ def _mentions(later, first):
     return any(words[i:i + width] == first for i in range(len(words) - width + 1))
 
 def _read_settings(settings):
+    board = settings.get("board") if isinstance(settings, dict) and isinstance(settings.get("board"), dict) else {}
+    deny = []
     if isinstance(settings, dict):
-        board = settings.get("board") if isinstance(settings.get("board"), dict) else {}
+        raw_deny = settings.get("denyPaths") if settings.get("denyPaths") is not None else board.get("denyPaths")
+        deny = [raw_deny] if isinstance(raw_deny, str) else list(raw_deny) if isinstance(raw_deny, (list, tuple)) else []
+    if isinstance(settings, dict):
         refs = settings.get("readRefs")
         if refs is None: refs = board.get("readRefs")
-        if refs: return {"readRefs": refs}
+        if refs: return {"readRefs": refs, "denyPaths": deny}
         main = settings.get("mainRef") or board.get("mainRef")
-        if main: return {"readRefs": [main]}
-    return {"readRefs": ["main"]}
+        if main: return {"readRefs": [main], "denyPaths": deny}
+    return {"readRefs": ["main"], "denyPaths": deny}
 
 def _specs(settings):
     if isinstance(settings, (list, tuple)):
@@ -59,10 +63,7 @@ def _load(project, settings, spec, tree_cache):
     name = spec.get("file")
     if not isinstance(name, str) or not name: return None
     if os.path.isabs(name):
-        try:
-            with open(name, "rb") as handle: data = handle.read()
-        except OSError:
-            return None
+        data = filecap.tail_bytes(filecap.allowed_path(project, name, name))
         return mdtext.text_of(data)
     if "tree" not in tree_cache:
         tree_cache["tree"] = mdtext.Tree(project, _read_settings(settings))
@@ -70,7 +71,10 @@ def _load(project, settings, spec, tree_cache):
     entry = tree_cache["map"].get(name)
     if not entry or entry["mode"] == "120000" or entry["type"] != "blob" or not entry["mode"].startswith("100"):
         return None
-    return mdtext.text_of(tree_cache["tree"].blobs([entry]).get(entry["blob"]))
+    data = tree_cache["tree"].blobs([entry]).get(entry["blob"])
+    if data is not None and len(data) > filecap.TAIL:
+        data = data[-filecap.TAIL:]
+    return mdtext.text_of(data)
 
 def _unique(base, used):
     if base not in used:
@@ -86,17 +90,16 @@ def _unique(base, used):
 def _for_spec(project, settings, spec, tree_cache):
     text = _load(project, settings, spec, tree_cache)
     if text is None: return []
-    try:
-        pattern = re.compile(str(spec.get("pattern") or ""))
-    except re.error:
+    pattern = filecap.compile_pattern(str(spec.get("pattern") or ""))
+    if pattern is None:
         return []
     minutes = spec.get("minutes")
     if not isinstance(minutes, (int, float)) or isinstance(minutes, bool) or minutes <= 0:
         minutes = DEFAULT_MINUTES
     now = _now()
-    lines = text.splitlines()[-200:]
+    lines = [line[:filecap.LINE_CUT] for line in text.splitlines()[-200:]]
     label = spec.get("title") or spec.get("file")
-    url = spec.get("url")
+    url = safe.no_login(spec.get("url"))
     found = []
     for index, line in enumerate(lines):
         match = pattern.search(line)
@@ -127,7 +130,8 @@ def detect(project, settings):
         name = spec.get("file")
         if not isinstance(name, str) or not name: continue
         if os.path.isabs(name):
-            if os.path.isfile(name): return True
+            real = filecap.allowed_path(project, name, name)
+            if os.path.isfile(real): return True
         else:
             if mdtext.Tree(project, _read_settings(settings))().get(name): return True
     return False

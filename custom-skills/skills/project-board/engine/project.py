@@ -2,9 +2,8 @@
 import datetime, fcntl, hashlib, json, os, re, shutil, subprocess, tempfile
 from dataclasses import dataclass
 
-from . import dry, safe, toolname
-
-_PROGRAMS = ("systemctl", "tailscale", "curl", "gh")
+from . import safe, toolname
+from .gitrun import GIT_SAFE, clean_env as _clean_env, kwargs as _kwargs, run_git as _run_git
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 
 
@@ -77,27 +76,6 @@ def write_json(path, data):
         raise
 
 
-def _clean_env(extra=None):
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env["GIT_OPTIONAL_LOCKS"] = "0"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    if extra: env.update({str(key): str(value) for key, value in extra.items()})
-    return env
-
-
-def _kwargs(timeout=20, input=None, env=None):
-    kwargs = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "timeout": timeout}
-    if env is not None: kwargs["env"] = env
-    if input is None: kwargs["stdin"] = subprocess.DEVNULL
-    else: kwargs["input"] = input
-    return kwargs
-
-
-def _run_git(cwd, args, input=None, env=None, timeout=20):
-    command = ["git", "-C", cwd, "-c", "gc.auto=0", "-c", "maintenance.auto=false"] + [str(a) for a in args]
-    return subprocess.run(command, **_kwargs(timeout, input, _clean_env(env)))
-
-
 def git(project, *args, input=None, env=None, timeout=20, check=True):
     cwd = project.repo if project.repo and os.path.isdir(project.repo) else project.common
     try:
@@ -108,6 +86,41 @@ def git(project, *args, input=None, env=None, timeout=20, check=True):
     if check and result.returncode != 0:
         raise GitError(result.stderr, result.returncode)
     return (result.stdout or "").rstrip("\n")
+
+
+def remote_url(project):
+    from . import access
+    return access.remote_url(project)
+
+
+def roots(project):
+    from . import access
+    return access.roots(project)
+
+
+def identity(project):
+    from . import access
+    return access.identity(project)
+
+
+def allowed(project, path):
+    from . import access
+    return access.allowed(project, path)
+
+
+def allows_pattern(project, pattern):
+    from . import access
+    return access.allows_pattern(project, pattern)
+
+
+def allow(project, pattern=None):
+    from . import access
+    return access.allow(project, pattern)
+
+
+def may_push(project):
+    from . import access
+    return access.may_push(project)
 
 
 def _slug_taken(slug, pid, home):
@@ -226,6 +239,8 @@ def register(project, by):
         record = {"id": project.id, "slug": slug, "name": project.name,
                   "repo": project.repo, "commonDir": project.common,
                   "public": old.get("public") if "public" in old else None,
+                  "publicFor": old.get("publicFor") if "publicFor" in old else None,
+                  "roots": roots(project),
                   "addedAt": old.get("addedAt") or now(), "addedBy": old.get("addedBy") or by}
         write_json(path, record)
         project.slug, project.home = slug, home
@@ -268,27 +283,7 @@ def _tool_in_parents(): return toolname.in_parents()
 def tool(): return _tool_in_parents() or os.environ.get("PROJECT_BOARD_BY") or "terminal"
 
 
-def _first_line(text):
-    """The first line that is not empty; a line that looks like a secret is not shown."""
-    for line in str(text or "").splitlines():
-        if line.strip():
-            return "[hidden: looks like a secret]" if safe.looks_secret(line) else line.strip()[:300]
-    return ""
-
-
 def run(program, args, input=None, timeout=20, check=True):
     """Start one of the few programs the board uses. A failing program raises RunError unless check is False."""
-    if program not in _PROGRAMS: raise ValueError("program not allowed: %s" % program)
-    arguments = [str(arg) for arg in args]
-    if os.environ.get("PROJECT_BOARD_DRY") == "1":
-        text, code, stderr = dry.answer(_ensure_home(), program, arguments)
-        if check and code: raise RunError(program, code, _first_line(stderr))
-        return text
-    try:
-        result = subprocess.run([program] + arguments, **_kwargs(timeout, input))
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        if check: raise RunError(program, None, _first_line(str(exc)))
-        return ""
-    if check and result.returncode != 0:
-        raise RunError(program, result.returncode, _first_line(result.stderr))
-    return result.stdout or ""
+    from . import programs
+    return programs.run(program, args, input=input, timeout=timeout, check=check)

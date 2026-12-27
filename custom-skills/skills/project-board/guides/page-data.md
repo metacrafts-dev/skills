@@ -6,8 +6,8 @@ Missing knowledge is `null` and must be shown as missing, never as fine.
 
 | File | Key | Shape |
 |---|---|---|
-| meta.js | `meta` | `{project, slug, snapshot:bool, generated, recordAt, recordBehind:{since, what}\|null, sources:[{name, at, ok, note}], days:["YYYY-MM-DD"]}`; `snapshot` is true in day copies and samples |
-| waiting.js | `waiting` | `[{id, kind:"decision"\|"action", ask, explain, terms:{word:meaning}, options:[{id,do,gain,cost}], steps:["..."], pick, because, adviceFrom:{label,url}\|null, undo:"easy"\|"hard"\|"never"\|null, blocks:["..."], about:[{label,url}], asked, source:{label,url}, full:true\|false, missing:[".."], old:bool, maybeAnswered:"why"\|null}]` options for a decision, steps for an action. Order = most important first |
+| meta.js | `meta` | `{project, slug, snapshot:bool, generated, recordAt, recordBehind:{since, what}\|null, sources:[{name, at, ok, note}], days:["YYYY-MM-DD"], deniedDocs:int}`; `snapshot` is true in day copies and samples; `deniedDocs` is the number of documents left out on purpose |
+| waiting.js | `waiting` | `[{id, kind:"decision"\|"action", ask, explain, terms:{word:meaning}, options:[{id,do,gain,cost}], steps:["..."], pick, because, adviceFrom:{label,url}\|null, undo:"easy"\|"hard"\|"never"\|null, blocks:["..."], about:[{label,url}], asked, source:{label,url}, full:true\|false, missing:[".."], old:bool, maybeAnswered:"why"\|null, later:bool}]` options for a decision, steps for an action. Order = most important first; items with `later` true come after all others |
 | guesses.js | `guesses` | `[{title, why, label, url}]` script guesses that may wait for the owner |
 | carrying.js | `carrying` | `[{ask, words, at, state}]` answered, not carried out yet |
 | decided.js | `decided` | `[{id, ask, words, at, home:{label,url}}]` newest first; `words` = the owner's exact words or null |
@@ -23,5 +23,5 @@ Missing knowledge is `null` and must be shown as missing, never as fine.
 | docs/<id>.js | `doc[id]` | `window.BOARD.doc = window.BOARD.doc \|\| {}; window.BOARD.doc["<id>"] = "<markdown source>";` loaded only when opened |
 
 Part `state`: idea, researched, planned, approved, building, in review, tested, merged, completed, released.
-`stateNote` is optional: short text shown in place of the state word, for example "in version 0.3.0, not live yet".
+`stateNote` is optional: short text shown in place of the state word, for example "in version 0.3.0, not live yet". A part field `live` ("on" or "off") gives `stateNote` "live" or "live, switched off", and with a version "in version 1.2, live"; it never changes the state itself.
 `url` may be null. A part id used in `now`, `changes` or `after` exists in `parts`, or `part` is null.

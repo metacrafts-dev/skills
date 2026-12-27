@@ -6,6 +6,7 @@ which may call it again when the branch moved, so it only reads through `read` a
 import re
 
 from . import boardjson, cli_check, items, project as project_mod
+from .cli_queue import at, check_expected, expected, told_id
 
 PLAN = re.compile(r"^([^:]+):(.+)@([0-9a-fA-F]{4,40})$")
 SHA = re.compile(r"^[0-9a-f]{7,40}$")
@@ -19,20 +20,45 @@ def snapshot(store, prefix):
     return cli_check.snapshot(store, prefix)
 
 
-def _taken(store, prefix):
-    return {p[len(prefix):-5] for p in snapshot(store, prefix)
-            if isinstance(p, str) and p.startswith(prefix) and p.endswith(".json")}
+def _all(store, read, prefix):
+    """Every record under prefix, read inside the transaction; a failed read is an error, never an empty record."""
+    getter = getattr(read, "all", None)
+    if callable(getter):
+        return getter(prefix)
+    return store.all(prefix)
 
 
-def terms(store):
+def terms(store, read=None):
     """The words the record explains: word -> meaning."""
-    rows = snapshot(store, "terms/").values()
+    rows = _all(store, read, "terms/").values()
     return {v["word"].strip(): (v.get("meaning") if isinstance(v.get("meaning"), str) else "")
             for v in rows if isinstance(v, dict) and isinstance(v.get("word"), str) and v["word"].strip()}
 
 
-def unique(store, prefix, text):
-    return items.unique_id(items.make_id(text, "item"), _taken(store, prefix))
+def free_id(read, prefix, text, base=None):
+    """The first free id made from text; asked of the transaction's own read, one candidate at a time."""
+    base, taken = base or items.make_id(text, "item"), set()
+    while True:
+        candidate = items.unique_id(base, taken)
+        if read(prefix + candidate + ".json") is None:
+            return candidate
+        taken.add(candidate)
+
+
+
+
+
+
+
+
+
+
+def _same_question(args, item, item_id):
+    """answer, done on a question and set carry the revision of the question as it was when the command started."""
+    wanted = args.get("rev")
+    if wanted and items.revision(item) != wanted:
+        raise ValueError("The question changed meanwhile. It now asks: %s. Read it (board show %s) and answer again."
+                         % (item.get("ask") or "", item_id))
 
 
 def _mirror(project, ref):
@@ -81,11 +107,11 @@ def _about_keys(value):
     return keys
 
 
-def _peers(store, item):
+def _peers(store, item, read=None):
     """Up to two open questions that are about the same thing."""
     if not (mine := _about_keys(item.get("about"))):
         return []
-    found = [v for v in snapshot(store, "decisions/").values()
+    found = [v for v in _all(store, read, "decisions/").values()
              if isinstance(v, dict) and v.get("id") != item.get("id") and v.get("state") == "waiting"
              and mine & _about_keys(v.get("about"))]
     return sorted(found, key=lambda row: str(row.get("asked") or ""))[:2]
@@ -139,34 +165,38 @@ def _step_done_at(item, selector, now):
 def compute(project, store, op, args, by, read):
     now = args.get("now") or project_mod.now()
     refiled = bool(args.get("refiled"))  # a request that came back through the inbox, maybe for the second time
+    wanted = args.get("expected")
     if op == "ask":
         raw = dict(args.get("raw") or {})
         if not raw.get("id"):
-            raw["id"] = unique(store, "decisions/", raw.get("ask") or "")
+            raw["id"] = free_id(read, "decisions/", raw.get("ask") or "")
+        check_expected(read, wanted)
         existing = read("decisions/%s.json" % raw["id"]) if isinstance(raw.get("id"), str) else None
         if (isinstance(existing, dict) and existing.get("state") != "waiting"
                 and not (isinstance(raw.get("again"), str) and raw.get("again").strip())):
             answer = existing.get("answer") if isinstance(existing.get("answer"), dict) else {}
             raise ValueError("you already have an answer: %s, %s"
                              % (answer.get("words", ""), str(answer.get("at") or "")[:10]))
-        item, miss = items.ask(raw, terms(store), now, by)
+        item, miss = items.ask(raw, terms(store, read), now, by)
         lines = ["Saved: %s. The owner sees it in a moment." % item["id"]]
         if miss:
             lines.append(_short("Not fully explained yet: %s. Add with: board set %s %s=..."
                                 % (", ".join(str(x) for x in miss), item["id"], _suggest(miss[0]))))
-        if (peers := _peers(store, item)):
+        if (peers := _peers(store, item, read)):
             lines.append(_short("Also open: " + "; ".join("%s: %s" % (p["id"], _short(str(p.get("ask") or ""), 60))
                                                          for p in peers[:2])))
         return {"decisions/%s.json" % item["id"]: item}, lines[:3]
     if op == "part":
         raw = dict(args.get("raw") or {})
         if not raw.get("id"):
-            raw["id"] = unique(store, "parts/", raw.get("name") or raw.get("goal") or "")
+            raw["id"] = free_id(read, "parts/", raw.get("name") or raw.get("goal") or "")
+        check_expected(read, wanted)
         if "plan" in raw:
             raw["plan"] = plan(project, raw.get("plan"))
         old = read("parts/%s.json" % raw["id"]) if isinstance(raw.get("id"), str) else None
-        item = items.part(raw, now, by)
-        if isinstance(old, dict) and isinstance(old.get("steps"), list):
+        old = old if isinstance(old, dict) else None
+        item = items.part(raw, now, by, old=old)
+        if old and isinstance(old.get("steps"), list):
             dones = {str(s.get("name")): s.get("done") for s in old["steps"] if isinstance(s, dict) and s.get("done")}
             for step in item["steps"]:
                 if not step.get("done") and str(step.get("name")) in dones:
@@ -174,7 +204,9 @@ def compute(project, store, op, args, by, read):
         return {"parts/%s.json" % item["id"]: item}, ["Saved: %s." % item["id"]]
     if op == "answer":
         item_id = args["id"]
+        check_expected(read, wanted)
         _kind, path, item = _need(store, read, item_id, ("decision",))
+        _same_question(args, item, item_id)
         old = item.get("answer") if isinstance(item.get("answer"), dict) else {}
         if refiled and old.get("at") == now and old.get("by") == by and old.get("words") == args.get("words"):
             return {}, ["Saved: %s answered." % item_id]  # filed before a refresh died; nothing left to do
@@ -183,10 +215,13 @@ def compute(project, store, op, args, by, read):
     if op == "set":
         item_id, fields = args["id"], args.get("fields") or []
         names = ", ".join(str(f) for f, _ in fields)
+        check_expected(read, wanted)
         if item_id == "board":
             return {"board.json": _board_fields(read, fields)}, ["Saved: board %s." % names]
         kind, path, item = _need(store, read, item_id, ("decision", "part", "note"))
-        new, known = item, terms(store)
+        if kind == "decision":
+            _same_question(args, item, item_id)
+        new, known = item, terms(store, read)
         for field, value in fields:
             if kind == "part" and field == "plan":
                 value = plan(project, value)
@@ -196,14 +231,17 @@ def compute(project, store, op, args, by, read):
         return {path: new}, ["Saved: %s %s." % (item_id, names)]
     if op == "note":
         raw = {"text": args.get("text"), "kind": args.get("kind", "note")}
-        for value in (snapshot(store, "notes/").values() if refiled else []):
+        check_expected(read, wanted, skip=("id",))  # a note whose id was taken meanwhile gets a new free one
+        for value in (_all(store, read, "notes/").values() if refiled else []):
             if isinstance(value, dict) and value.get("text") == raw["text"] and value.get("at") == now:
                 return {}, ["Saved: %s %s." % (value.get("kind", "note"), value.get("id"))]  # filed before a refresh died
-        raw["id"] = unique(store, "notes/", raw["text"] or "")
+        told = args.get("id") if isinstance(args.get("id"), str) and args["id"] else None
+        raw["id"] = free_id(read, "notes/", raw["text"] or "", told)
         item = items.note(raw, now, by)
         return {"notes/%s.json" % item["id"]: item}, ["Saved: %s %s." % (item["kind"], item["id"])]
     if op == "bug":
         item_id, what = args["id"], args.get("what")
+        check_expected(read, wanted)
         _kind, path, item = _need(store, read, item_id, ("part",))
         if not isinstance(what, str) or not what.strip():
             raise ValueError("The bug text is empty.")
@@ -215,12 +253,14 @@ def compute(project, store, op, args, by, read):
         return {path: new}, ["Saved: %s has a bug." % item_id]
     if op == "fix":
         item_id = args["id"]
+        check_expected(read, wanted)
         _kind, path, item = _need(store, read, item_id, ("part",))
         new = items.set_field(item, "bug", None, known_terms=None)
         new["at"], new["by"] = now, by
         return {path: new}, ["Saved: %s fixed." % item_id]
     if op == "done":
         item_id, step = args["id"], args.get("step")
+        check_expected(read, wanted)
         if step is None:
             found = cli_check.locate(read, item_id, ("decision",))
             if not found:
@@ -228,6 +268,7 @@ def compute(project, store, op, args, by, read):
                     raise UsageError("Use: board done <part> <step>")
                 raise ValueError(cli_check.unknown_message(store, item_id, ("decision", "part")))
             _kind, path, item = found
+            _same_question(args, item, item_id)
             if refiled and item.get("doneAt") == now:
                 return {}, ["Saved: %s done." % item_id]  # filed before a refresh died; nothing left to do
             return {path: items.done(item, None, now, by)}, ["Saved: %s done." % item_id]

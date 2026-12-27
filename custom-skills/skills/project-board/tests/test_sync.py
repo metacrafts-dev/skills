@@ -184,10 +184,12 @@ class SyncTest(BoardTest):
             results = sync.sync_all()
         self.assertEqual(calls, [repo])
         self.assertTrue(any(r.get("setup") == repo for r in results))
-        for pid in ("other-id", "bad-id"):
-            folder = os.path.join(self.inbox, pid)
-            names = [n for n in os.listdir(folder) if n.endswith(".json")]
-            self.assertEqual(len(names), 1, pid)
+        folder = os.path.join(self.inbox, "other-id")
+        names = [n for n in os.listdir(folder) if n.endswith(".json")]
+        self.assertEqual(len(names), 1, "other-id")
+        self.assertEqual(inbox.entries("bad-id"), [])
+        bad = os.path.join(self.inbox, "bad-id", "bad")
+        self.assertEqual(len(os.listdir(bad)), 1)
 
     @unittest.skipUnless(importlib.util.find_spec("engine.combine") is not None, "engine.combine is missing")
     def test_joined_with_real_combine_and_git_adapter(self):

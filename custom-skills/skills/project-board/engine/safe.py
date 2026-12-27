@@ -5,6 +5,9 @@ import re
 import unicodedata
 from collections import Counter
 
+HIDDEN = "[hidden: looks like a secret]"
+RULES = 1
+
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _GITHUB = re.compile(r"\b(?:ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})\b")
 _SK = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}")
@@ -12,8 +15,22 @@ _AWS = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
 _SLACK = re.compile(r"\bxox[bap]-[A-Za-z0-9-]{6,}\b")
 _TELEGRAM = re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{20,}\b")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}")
-_CREDENTIAL = re.compile(r"(?i)(?:password|token|secret|api_key)\s*[:=]\s*(\S{16,})")
-
+_CREDENTIAL = re.compile(r"(?i)(?:password|passwd|token|secret|api_key)\s*[:=]\s*(\S{16,})")
+_QUOTED_KEY = re.compile(
+    r"""(?ix)(["'])(?:password|passwd|token|secret|api[_-]?key|apikey|access[_-]?key|auth[_-]?token)\1
+        \s*[:=]\s*(["'])([^"'\n]{8,})\2""")
+_URL_LOGIN = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[^\s]+")
+_AUTH = re.compile(r"(?i)\bAuthorization\s*:\s*(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})")
+_SECRET_COLS = {"password", "passwd", "secret", "token", "api key", "key"}
+_PLACEHOLDER = (
+    re.compile(r"^sha256:[0-9a-fA-F]{64}$"),
+    re.compile(r"^[0-9a-fA-F]{7,40}$"),
+    re.compile(r"^\$\{[^}]+\}$"),
+    re.compile(r"^<[^>]+>$"),
+    re.compile(r"^\{\{[^}]+\}\}$"),
+    re.compile(r"^%[^%]+%$"),
+    re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*$"),
+)
 _DENY_WORDS = ("secret", "credential", "password", "id_rsa", ".pem", ".key", ".p12")
 
 
@@ -22,6 +39,59 @@ def _entropy(value):
         return 0.0
     total = len(value)
     return -sum((n / total) * math.log2(n / total) for n in Counter(value).values())
+
+
+def _ordinary(value):
+    value = str(value or "").strip()
+    if not value or set(value) <= {"*"}:
+        return True
+    return any(pattern.match(value) for pattern in _PLACEHOLDER)
+
+
+def _table_cells(line):
+    raw = line.strip()
+    if raw.startswith("|"): raw = raw[1:]
+    if raw.endswith("|") and not raw.endswith("\\|"): raw = raw[:-1]
+    cells, current, i = [], [], 0
+    while i < len(raw):
+        if raw[i] == "\\" and i + 1 < len(raw) and raw[i + 1] == "|":
+            current.append("|"); i += 2; continue
+        if raw[i] == "|":
+            cells.append("".join(current).strip()); current = []
+        else:
+            current.append(raw[i])
+        i += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
+def _is_separator(cells):
+    return bool(cells) and all(re.fullmatch(r":?-{1,}:?", cell.strip()) for cell in cells)
+
+
+def _table_secret(text):
+    lines = text.splitlines()
+    for index in range(len(lines) - 1):
+        if "|" not in lines[index] or "|" not in lines[index + 1]:
+            continue
+        header = [re.sub(r"[\s_-]+", " ", cell.strip().lower()) for cell in _table_cells(lines[index])]
+        if not _is_separator(_table_cells(lines[index + 1])):
+            continue
+        columns = [i for i, name in enumerate(header) if name in _SECRET_COLS]
+        if not columns:
+            continue
+        row = index + 2
+        while row < len(lines) and "|" in lines[row] and lines[row].strip():
+            cells = _table_cells(lines[row])
+            for col in columns:
+                if col >= len(cells):
+                    continue
+                value = re.sub(r"[*`]", "", cells[col]).strip()
+                if (len(value) >= 12 and not any(ch.isspace() for ch in value)
+                        and _entropy(value) >= 3.0 and not _ordinary(value)):
+                    return "table credential"
+            row += 1
+    return None
 
 
 def looks_secret(text):
@@ -41,10 +111,61 @@ def looks_secret(text):
         return "telegram token"
     if _JWT.search(text):
         return "jwt"
+    if _URL_LOGIN.search(text):
+        return "url credentials"
+    for match in _AUTH.finditer(text):
+        value = match.group(1)
+        if not _ordinary(value) and _entropy(value) >= 2.5:
+            return "authorization header"
+    for match in _QUOTED_KEY.finditer(text):
+        value = match.group(3)
+        if not _ordinary(value) and _entropy(value) >= 3.0:
+            return "quoted credential"
     for match in _CREDENTIAL.finditer(text):
-        if _entropy(match.group(1)) >= 3.5:
+        value = match.group(1)
+        if _entropy(value) >= 3.5 and not _ordinary(value):
             return "credential"
+    table = _table_secret(text)
+    if table:
+        return table
     return None
+
+
+def clean(obj):
+    """Return a deep copy with every secret string replaced and the list of hits."""
+    hits = []
+
+    def walk(value):
+        if isinstance(value, str):
+            name = looks_secret(value)
+            if name:
+                hits.append(name)
+                return HIDDEN
+            return value
+        if isinstance(value, list):
+            return [walk(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(walk(item) for item in value)
+        if isinstance(value, dict):
+            out = {}
+            for key, item in value.items():
+                if isinstance(key, str):
+                    name = looks_secret(key)
+                    if name:
+                        hits.append(name)
+                        key = HIDDEN
+                out[key] = walk(item)
+            return out
+        return value
+
+    return walk(obj), hits
+
+
+def no_login(url):
+    """An address without user and password in front of the host."""
+    if not isinstance(url, str):
+        return url
+    return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/\s]*@", r"\1", url)
 
 
 def denied(path, extra=None):

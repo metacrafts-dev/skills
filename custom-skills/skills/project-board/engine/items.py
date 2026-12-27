@@ -1,18 +1,39 @@
 """Pure item records for the project board."""
 import copy
+import datetime
 import hashlib
+import json
 import re
 from . import safe
+from .items_text import UNDO, _list, _text, missing
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
-EVERYDAY = {w.casefold() for w in ("OK", "PC", "URL", "API", "ID", "PDF", "AI", "UTC", "GB", "MB")}
-CODE_RES = (
-    re.compile(r"(?<![A-Za-z0-9])[A-Z]{2,}[0-9]*(?![A-Za-z0-9])"),
-    re.compile(r"(?<![A-Za-z0-9])[A-Z][0-9]+(?:\.[0-9]+)?(?![A-Za-z0-9])"),
-    re.compile(r"#[0-9]+"),
-)
+REVISION_FIELDS = ("kind", "ask", "explain", "options", "steps")
+def revision(item):
+    """The revision a command carries: sha256 (first 12) over what the question asks."""
+    if not isinstance(item, dict): return None
+    data = json.dumps([item.get(field) for field in REVISION_FIELDS], sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()[:12]
+def _moment(text):
+    if not isinstance(text, str): return None
+    try: moment = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    except ValueError: return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
+def _asked(raw, now):
+    """A given asked time, when it is valid and not in the future; else now."""
+    given = raw.get("asked")
+    if isinstance(given, str) and given.strip():
+        mine, current = _moment(given), _moment(now)
+        if mine and current and mine <= current: return given.strip()
+    return now
+def _flag(value, what):
+    if value is not None and not isinstance(value, bool): raise ValueError("%s must be true or false." % what)
+    return value
+def _live(value):
+    if value is None: return None
+    if isinstance(value, str) and value.strip().lower() in ("on", "off"): return value.strip().lower()
+    raise ValueError("live must be on, off or null.")
 DECISION_STATES = ("waiting", "answered", "done", "dismissed")
 PART_STATES = ("idea", "researched", "planned", "approved")
-UNDO = ("easy", "hard", "never")
 PREFIXES = {"decision": "decisions/", "part": "parts/", "note": "notes/"}
 def check_text(value):
     if isinstance(value, str):
@@ -36,8 +57,6 @@ def unique_id(base, taken):
     n = 2
     while base[:44].rstrip("-") + "-" + str(n) in taken: n += 1
     return base[:44].rstrip("-") + "-" + str(n)
-def _text(value): return value.strip() if isinstance(value, str) else ""
-def _list(value): return list(value) if isinstance(value, (list, tuple)) else []
 def _about(value):
     if isinstance(value, list):
         return [x for x in value if isinstance(x, (str, dict)) and x not in ("", {})]
@@ -46,59 +65,10 @@ def _about(value):
 def _id_from(raw, text, prefix):
     value = raw.get("id")
     if value not in (None, ""):
-        if not isinstance(value, str) or not ID_RE.match(value):
+        if not isinstance(value, str) or not ID_RE.fullmatch(value):
             raise ValueError("Bad id: %s." % (value,))
         return value
     return make_id(text, prefix)
-def _known(known_terms, own_terms=None):
-    found = set()
-    def add(word):
-        if isinstance(word, str) and word.strip(): found.add(word.strip().casefold())
-    if isinstance(known_terms, dict):
-        for word in known_terms: add(word)
-    elif isinstance(known_terms, (list, tuple, set)):
-        for row in known_terms:
-            if isinstance(row, dict):
-                add(row.get("word")); add(row.get("key"))
-            else: add(row)
-    if isinstance(own_terms, dict):
-        for word in own_terms: add(word)
-    return found
-def _visible(item):
-    texts = [item.get("ask"), item.get("explain"), item.get("pick"), item.get("because")]
-    for opt in _list(item.get("options")):
-        if isinstance(opt, dict): texts.extend([opt.get("do"), opt.get("gain"), opt.get("cost")])
-    for step in _list(item.get("steps")):
-        texts.append(step.get("name") if isinstance(step, dict) else step)
-    if isinstance(item.get("terms"), dict): texts.extend(item["terms"].values())
-    return [t for t in texts if isinstance(t, str)]
-def missing(item, known_terms=None):
-    out = []
-    if not _text(item.get("ask")): out.append("ask")
-    if len(_text(item.get("explain"))) < 40: out.append("explain")
-    kind = item.get("kind") or "decision"
-    if kind == "decision":
-        options = _list(item.get("options"))
-        if len(options) < 2: out.append("options")
-        for index, opt in enumerate(options):
-            label = opt.get("id") if isinstance(opt, dict) and opt.get("id") else chr(97 + index)
-            if not isinstance(opt, dict) or not _text(opt.get("gain")): out.append("option %s gain" % label)
-            if not isinstance(opt, dict) or not _text(opt.get("cost")): out.append("option %s cost" % label)
-        if not _text(item.get("pick")): out.append("pick")
-        if not _text(item.get("because")): out.append("because")
-    else:
-        steps = _list(item.get("steps"))
-        if not any((isinstance(s, str) and s.strip()) or (isinstance(s, dict) and _text(s.get("name"))) for s in steps):
-            out.append("steps")
-    if item.get("undo") not in UNDO: out.append("undo")
-    known = _known(known_terms, item.get("terms"))
-    seen = set()
-    for text in _visible(item):
-        for pattern in CODE_RES:
-            for code in pattern.findall(text):
-                if code.casefold() in known or code.casefold() in EVERYDAY or code in seen: continue
-                seen.add(code); out.append(code)
-    return out
 def ask(raw, known_terms, now, by):
     if not isinstance(raw, dict): raise ValueError("The form must be a JSON object.")
     check_text(raw)
@@ -131,11 +101,13 @@ def ask(raw, known_terms, now, by):
         "adviceFrom": raw.get("adviceFrom") if isinstance(raw.get("adviceFrom"), (dict, str)) else None,
         "undo": raw.get("undo") if raw.get("undo") in UNDO else None,
         "blocks": [str(x) for x in _list(raw.get("blocks"))],
-        "about": _about(raw.get("about")), "asked": now, "by": by, "state": "waiting", "answer": None,
+        "about": _about(raw.get("about")), "asked": _asked(raw, now), "by": by, "state": "waiting", "answer": None,
         "home": home.strip() if isinstance(home, str) and home.strip() else None,
         "doneAt": None, "why": _text(again) or None,
     }
     item["missing"] = missing(item, known_terms)
+    if "later" in raw:
+        item["later"] = _flag(raw.get("later"), "later")
     return item, item["missing"]
 def answer(item, option, words, home, now, by):
     if not isinstance(item, dict): raise ValueError("No such question.")
@@ -165,12 +137,16 @@ def _part_steps(value):
             if isinstance(entry.get("done"), str) and entry["done"].strip(): step["done"] = entry["done"]
             steps.append(step)
     return steps
-def part(raw, now, by):
+def part(raw, now, by, old=None):
+    """old: the part as it is in the record. Every field the form does not contain is kept; null clears one."""
     if not isinstance(raw, dict): raise ValueError("The form must be a JSON object.")
     check_text(raw)
     name = _text(raw.get("name"))
+    if not name and isinstance(old, dict): name = _text(old.get("name"))
     item_id = _id_from(raw, name or _text(raw.get("goal")), "part")
-    state = raw.get("state") if raw.get("state") is not None else "idea"
+    state = raw.get("state")
+    if state is None:
+        state = old.get("state") if isinstance(old, dict) and old.get("state") in PART_STATES else "idea"
     if not isinstance(state, str) or state.strip().lower() not in PART_STATES:
         raise ValueError("State must be idea, researched, planned or approved.")
     order = raw.get("order", 0)
@@ -190,6 +166,10 @@ def part(raw, now, by):
         "note": _text(raw.get("note")), "at": now, "by": by,
     })
     item.pop("again", None)
+    if "live" in raw: item["live"] = _live(raw.get("live"))
+    if isinstance(old, dict):
+        for key, value in old.items():
+            if key not in raw and key not in ("id", "at", "by"): item[key] = copy.deepcopy(value)
     return item
 def set_field(item, field, value, known_terms=None):
     if not isinstance(item, dict): raise ValueError("No such record.")
@@ -243,6 +223,10 @@ def set_field(item, field, value, known_terms=None):
     elif field == "plan":
         if value is not None and not isinstance(value, str): raise ValueError("plan must be text or null.")
         new["plan"] = value
+    elif field == "later":
+        new["later"] = _flag(value, "later")
+    elif field == "live":
+        new["live"] = _live(value)
     else: new[field] = value
     if new.get("kind") in ("decision", "action"): new["missing"] = missing(new, known_terms)
     return new

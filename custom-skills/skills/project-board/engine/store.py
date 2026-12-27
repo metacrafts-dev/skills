@@ -1,17 +1,42 @@
 """The record of a project: one branch, read and changed without touching the working folder."""
-import json
 import os
 import random
+import re
 import subprocess
-import tempfile
 import time
 
 from . import project
+from . import store_refs as refs
+from . import store_tree as tree
+from .store_refs import NAMES, REMOTE_REF
+from .store_tree import AUTHOR, EMAIL, ZERO, dump, load
 
-AUTHOR = "project-board"
-EMAIL = "project-board@localhost"
-REMOTE_REF = "refs/project-board/remote"
-ZERO = "0" * 40
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+class Blocked(project.GitError):
+    """The record branch must not be written now; the message says why."""
+
+
+class _Reader:
+    """What a change may read: the record of the commit it builds on."""
+
+    def __init__(self, record):
+        self._record = record
+
+    def __call__(self, path):
+        return self._record.get(path)
+
+    def all(self, prefix=""):
+        return {path: value for path, value in self._record.items() if path.startswith(prefix)}
+
+
+def record_path(path):
+    text = str(path)
+    parts = text.split("/")
+    if any(part in ("", ".", "..") for part in parts) or "\\" in text or CONTROL.search(text):
+        raise ValueError("not a path in the record: %r" % (path,))
+    return "/".join(parts)
 
 
 def _env(extra=None):
@@ -24,32 +49,14 @@ def _env(extra=None):
     return env
 
 
-def dump(value):
-    return (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-
-
-def load(raw):
-    if raw is None:
-        return None
-    try:
-        value = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def record_path(path):
-    text = str(path)
-    parts = text.split("/")
-    if any(part in ("", ".", "..") for part in parts) or "\\" in text or "\0" in text:
-        raise ValueError("not a path in the record: %r" % (path,))
-    return "/".join(parts)
-
-
 class Store:
     def __init__(self, found):
         self.project = found
         self._name = None
+        self._remote = None
+        self._fetched = None
+        self._records = {}
+        self.blocked = None
 
     def _cwd(self):
         mine = self.project
@@ -86,97 +93,59 @@ class Store:
         result = self._git(["rev-parse", "--verify", "--quiet", ref + "^{commit}"])
         return result.stdout.strip() if result.returncode == 0 else None
 
-    def _named_refs(self, name):
-        listed = self._ok(["for-each-ref", "--format=%(refname)", "refs/remotes"])
-        return ["refs/heads/" + name] + sorted(ref for ref in listed.split() if ref.endswith("/" + name))
-
-    def _exists(self, name):
-        return any(self._rev_parse(ref) for ref in self._named_refs(name))
-
     def _is_record(self, spec):
-        data = load(self._cat(spec, ["board.json"]).get("board.json"))
-        return isinstance(data, dict) and data.get("projectBoard") == 1
+        """Is the commit behind spec (a sha or a ref) a record? Its own board.json has to say so."""
+        sha = spec if tree.OID.fullmatch(str(spec)) else self._rev_parse(spec)
+        if not sha:
+            return False
+        if sha not in self._records:
+            data = load(self._cat(sha, ["board.json"]).get("board.json"))
+            self._records[sha] = isinstance(data, dict) and data.get("projectBoard") == 1
+        return self._records[sha]
 
-    def _find_branch(self):
-        for name in ("board", "project-board"):
-            for ref in self._named_refs(name):
-                sha = self._rev_parse(ref)
-                if sha and self._is_record(sha):
-                    return name
-        sha = self._rev_parse(REMOTE_REF)
-        if sha and self._is_record(sha):
-            return "project-board" if self._exists("board") else "board"
-        return None
+    def _ours(self, ref):
+        sha = self._rev_parse(ref)
+        return bool(sha and self._is_record(sha))
+
+    def _locate(self):
+        if self._name is None:
+            self._name, self._remote = refs.find(self)
+        return self._name, self._remote
+
+    def _write_name(self):
+        return refs.write_name(self)
 
     def branch(self):
-        """The branch of the record; looked up again until there is one, then kept."""
-        if self._name is None:
-            self._name = self._find_branch()
-        return self._name
-
-    def new_name(self):
-        """board, unless somebody else's branch of that name is in the way."""
-        return "project-board" if self._exists("board") else "board"
-
-    def _free_name(self):
-        name = self.new_name()
-        sha = self._rev_parse("refs/heads/" + name)
-        if sha and not self._is_record(sha):
-            raise project.GitError("a branch %s that is not ours is in the way" % name)
-        return name
-
-    def head(self):
-        name = self.branch()
-        if not name:
-            return None
-        local = self._rev_parse("refs/heads/" + name)
+        """The local branch of the record, or the one it will be adopted on; None when there is no record."""
+        local, _remote = self._locate()
         if local:
             return local
-        for ref in [REMOTE_REF] + self._named_refs(name)[1:]:
+        return self._write_name() if self.head() else None
+
+    def new_name(self):
+        return self._write_name()
+
+    def head(self):
+        """The commit of the record: our local branch, else the record of the remote."""
+        local, remote = self._locate()
+        candidates = ["refs/heads/" + local] if local else []
+        if remote:
+            candidates += refs.remote_refs(self, remote)
+        candidates.append(REMOTE_REF)
+        for ref in candidates:
             sha = self._rev_parse(ref)
             if sha and self._is_record(sha):
                 return sha
         return None
 
     def _ls_tree(self, commit):
-        out = self._ok(["ls-tree", "-r", "-z", commit], binary=True)
-        paths = []
-        for entry in out.split(b"\0"):
-            meta, _, name = entry.partition(b"\t")
-            if name and meta.split(b" ")[1] == b"blob":
-                paths.append(name.decode("utf-8"))
-        return paths
+        return tree.ls_tree(self, commit)
 
     def _cat(self, spec, paths):
-        if not paths:
-            return {}
-        text = "\n".join("%s:%s" % (spec, path) for path in paths) + "\n"
-        data = self._ok(["cat-file", "--batch"], input=text.encode("utf-8"), binary=True)
-        out, pos = {}, 0
-        for path in paths:
-            end = data.find(b"\n", pos)
-            if end < 0:
-                raise project.GitError("cat-file stopped early at %s" % path)
-            parts = data[pos:end].decode("utf-8", "replace").split(" ")
-            pos = end + 1
-            if len(parts) != 3 or parts[1] != "blob":
-                continue
-            size = int(parts[2])
-            out[path] = data[pos:pos + size]
-            pos += size + 1
-        return out
+        return tree.cat(self, spec, paths)
 
     def _snapshot(self, commit):
-        if not commit:
-            return {}
-        paths = self._ls_tree(commit)
-        blobs = self._cat(commit, paths)
-        out = {}
-        for path in paths:
-            value = load(blobs.get(path))
-            if value is not None:
-                out[path] = value
-        return out
+        return tree.snapshot(self, commit)
 
     def read(self, path):
         commit = self.head()
@@ -203,55 +172,53 @@ class Store:
             return None
         return self._ok(["rev-list", "-1", "--before=%s" % time, commit]).strip() or None
 
+    def filed(self, entry_id):
+        """Does one of the last 300 commits of the record branch carry the trailer "Request: <id>"?"""
+        commit = self.head()
+        text = str(entry_id or "")
+        if not commit or not text or "\n" in text or "\r" in text:
+            return False
+        out = self._ok(["log", "-n", "300", "--format=%B%x00", commit], binary=True)
+        line = ("Request: " + text).encode("utf-8")
+        return any(line == row.strip() for message in out.split(b"\0") for row in message.split(b"\n"))
+
     def _hash(self, raw):
         return self._ok(["hash-object", "-w", "--stdin"], input=raw, binary=True).decode().strip()
 
     def _write_tree(self, base, changes):
-        """The tree of base with changes laid over it; the index is a file of our own, never the repository's."""
-        with tempfile.TemporaryDirectory(prefix="project-board-index-") as folder:
-            env = {"GIT_INDEX_FILE": os.path.join(folder, "index")}
-            if base:
-                self._ok(["read-tree", base], env=env)
-            lines = []
-            for path, value in changes.items():
-                name = path.encode("utf-8")
-                if value is None:
-                    lines.append(b"0 " + ZERO.encode() + b"\t" + name + b"\0")
-                else:
-                    lines.append(b"100644 %s\t%s\0" % (self._hash(dump(value)).encode(), name))
-            if lines:
-                self._ok(["update-index", "-z", "--add", "--index-info"], input=b"".join(lines), env=env, binary=True)
-            return self._ok(["write-tree"], env=env)
+        return tree.write_tree(self, base, changes)
 
-    def _commit(self, tree, parents, message):
-        args = ["commit-tree", tree]
-        for parent in parents:
-            args += ["-p", parent]
-        env = {"GIT_AUTHOR_NAME": AUTHOR, "GIT_AUTHOR_EMAIL": EMAIL,
-               "GIT_COMMITTER_NAME": AUTHOR, "GIT_COMMITTER_EMAIL": EMAIL}
-        text = "%s\n\nSigned-off-by: %s <%s>\n" % (str(message).strip(), AUTHOR, EMAIL)
-        return self._ok(args, input=text.encode("utf-8"), env=env, binary=True).decode().strip()
+    def _commit(self, tree_id, parents, message, trailers=""):
+        return tree.commit(self, tree_id, parents, message, trailers)
 
     def _update_ref(self, ref, new, old):
+        if ref.startswith("refs/heads/"):
+            why = refs.blocked(self, ref)
+            if why:
+                raise Blocked(why)
         result = self._git(["update-ref", "-m", "project-board", ref, new, old or ZERO])
         return result.returncode == 0
 
-    def change(self, fn, message):
-        name = self.branch() or self._free_name()
-        ref = "refs/heads/" + name
+    def change(self, fn, message, trailers=""):
+        name = None
         for _ in range(200):
+            name = self._write_name()  # whose branch it is, looked up again on every try
+            ref = "refs/heads/" + name
             old = self._rev_parse(ref)
+            if old and not self._is_record(old):
+                raise project.GitError("a branch %s that is not ours is in the way" % name)
             base = old or self.head()
             record = self._snapshot(base)
-            changes, result = fn(record.get)
+            changes, result = fn(_Reader(record))
             changes = {record_path(path): value for path, value in (changes or {}).items()}
             if all(record.get(path) == value for path, value in changes.items()):
                 return result
-            tree = self._write_tree(base, changes)
-            commit = self._commit(tree, [base] if base else [], message)
+            new_tree = self._write_tree(base, changes)
+            commit = self._commit(new_tree, [base] if base else [], message, trailers)
             if self._update_ref(ref, commit, old):
                 self._name = name
                 return result
+            self._name = None
             time.sleep(random.uniform(0.002, 0.03))
         raise project.GitError("the record branch %s kept moving" % name)
 
@@ -261,7 +228,7 @@ class Store:
             if not self._rev_parse("refs/heads/" + name):
                 self._update_ref("refs/heads/" + name, self.head(), None)
             return name
-        name = self._free_name()
+        name = self._write_name()
         data = dict(settings or {})
         data["projectBoard"] = 1
         self.change(lambda read: ({"board.json": data}, None), "board: first record")
@@ -272,10 +239,19 @@ class Store:
         try:
             return store_merge.exchange(self)
         finally:
-            self._name = None  # the record may have arrived from the remote: look for the branch again
+            self._name = self._remote = self._fetched = None  # look for the branch again
 
     def writable(self):
+        """False when the record cannot be written here; self.blocked says why a branch must not be written."""
         common = self.project.common
+        self.blocked = None
         if not common:
             return False
-        return os.access(os.path.join(common, "objects"), os.W_OK | os.X_OK) and os.access(common, os.W_OK | os.X_OK)
+        if not (os.access(os.path.join(common, "objects"), os.W_OK | os.X_OK) and os.access(common, os.W_OK | os.X_OK)):
+            return False
+        try:
+            name = self._write_name()
+        except project.GitError:
+            return False
+        self.blocked = refs.blocked(self, "refs/heads/" + name)
+        return self.blocked is None

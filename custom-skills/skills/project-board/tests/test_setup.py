@@ -44,8 +44,10 @@ class SetupTest(BoardTest):
         self.assertEqual(board["limits"], {"recordBehindMinutes": 60, "questionHours": 24, "silentMinutes": 20})
         self.assertTrue(os.path.isfile(os.path.join(self.home, "projects", found.id + ".json")))
         link = os.path.join(self.bin, "board")
+        installed = os.path.join(self.home, "engine", VERSION)
         self.assertTrue(os.path.islink(link))
-        self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(SKILL_ROOT, "board")))
+        self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(installed, "board")))
+        self.assertTrue(os.path.isfile(os.path.join(installed, "board")))
         service = read_text(os.path.join(self.units, timer.SERVICE))
         timer_text = read_text(os.path.join(self.units, timer.TIMER))
         for piece in ("Type=oneshot", "Nice=15", "IOSchedulingClass=idle", "TimeoutStartSec=10min",
@@ -55,10 +57,10 @@ class SetupTest(BoardTest):
             self.assertIn(piece, timer_text)
         info = project.read_json(os.path.join(self.home, "engine.json"), {})
         self.assertEqual(info["version"], VERSION)
-        self.assertEqual(os.path.realpath(info["path"]), os.path.realpath(SKILL_ROOT))
+        self.assertEqual(os.path.realpath(info["path"]), os.path.realpath(os.path.join(self.home, "engine", VERSION)))
         self.assertIn(info["timer"], ("system", "user"))
         log = read_text(os.path.join(self.home, "dry.log"))
-        self.assertEqual(log.count("systemctl enable --now project-board.timer"), 1)
+        self.assertEqual(log.count("systemctl 3"), 1)
         note = read_text(os.path.join(SKILL_ROOT, "forms", "note.md")).strip()
         write_text(os.path.join(repo, "AGENTS.md"), "# Agents\n\n" + note + "\n")
         write_text(os.path.join(repo, "CLAUDE.md"), "# Claude\n")
@@ -70,7 +72,7 @@ class SetupTest(BoardTest):
         with mock.patch.object(sync, "sync", side_effect=fake_sync):
             third = setup.run(repo)
         self.assertIn("already there: the note in CLAUDE.md", "\n".join(third))
-        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("systemctl enable --now project-board.timer"), 1)
+        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("systemctl 3"), 1)
 
     def test_setup_by_five_processes_at_once(self):
         repo = self.repo()
@@ -94,7 +96,7 @@ class SetupTest(BoardTest):
         self.assertTrue(os.path.islink(os.path.join(self.bin, "board")))
         self.assertEqual(sorted(os.listdir(self.units)), sorted([timer.SERVICE, timer.TIMER]))
         log = read_text(os.path.join(self.home, "dry.log"))
-        self.assertEqual(log.count("systemctl enable --now project-board.timer"), 1)
+        self.assertEqual(log.count("systemctl 3"), 1)
 
     def test_setup_in_second_worktree_says_already_there(self):
         repo = self.repo()
@@ -120,12 +122,13 @@ class SetupTest(BoardTest):
         with mock.patch.object(setup, "__file__", os.path.join(older, "engine", "setup.py")):
             line = setup._link(found)
         self.assertEqual(line, "already there: the board link")
+        installed = os.path.realpath(os.path.join(self.home, "engine", VERSION, "board"))
         self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(SKILL_ROOT, "board")))
         os.unlink(link)
         os.symlink(os.path.join(self.root, "gone", "board"), link)
         line = setup._link(found)
         self.assertIn("made the board link", line)
-        self.assertEqual(os.path.realpath(link), os.path.realpath(os.path.join(SKILL_ROOT, "board")))
+        self.assertEqual(os.path.realpath(link), installed)
 
     def test_timer_units_text_linger_remove_and_no_systemd(self):
         first = timer.install()
@@ -169,19 +172,17 @@ class SetupTest(BoardTest):
         lines = share.share(port=port)
         self.assertIn("https://box.example/", "\n".join(lines))
         log = read_text(os.path.join(self.home, "dry.log"))
-        self.assertIn("tailscale serve --bg --http=%d %s" % (port, os.path.join(self.home, "site")), log)
-        self.assertEqual(len([l for l in log.splitlines() if l.startswith("tailscale serve --bg")]), 1)
+        self.assertEqual(len([l for l in log.splitlines() if l == "tailscale 4"]), 1)
         self.assertEqual(share.share(port=port), lines)
         self.assertEqual(len([l for l in read_text(os.path.join(self.home, "dry.log")).splitlines()
-                              if l.startswith("tailscale serve --bg")]), 1)
+                              if l == "tailscale 4"]), 1)
         stopped = share.share(port=port, off=True)
         self.assertIn("stopped", "\n".join(stopped))
         log = read_text(os.path.join(self.home, "dry.log"))
-        self.assertIn("tailscale serve --http=%d off" % port, log)
         self.assertFalse(os.path.exists(os.path.join(self.home, "share.json")))
-        count = log.count("tailscale serve --http=%d off" % port)
+        count = log.count("tailscale 3")
         share.share(port=port, off=True)
-        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("tailscale serve --http=%d off" % port), count)
+        self.assertEqual(read_text(os.path.join(self.home, "dry.log")).count("tailscale 3"), count)
 
     def test_fetchlib_mermaid_checks_sha256(self):
         repo = self.repo()

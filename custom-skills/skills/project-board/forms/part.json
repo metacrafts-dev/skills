@@ -10,5 +10,6 @@
   "tickets": "ticket numbers of this part",
   "branches": "branch names of this part",
   "plan": "branch:path/to/plan.md",
-  "note": "anything else the owner should know"
+  "note": "anything else the owner should know",
+  "live": "on = deployed and live, off = deployed but switched off, null = not deployed"
 }

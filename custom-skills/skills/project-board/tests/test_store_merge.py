@@ -9,7 +9,9 @@ import unittest
 from tests.base import fake
 from tests.test_store import StoreCase, note, settings, untouched
 
-from engine import project, store
+from unittest import mock
+
+from engine import project, store, store_merge
 
 
 def part(ident, at="2026-01-01T00:00:00+00:00"):
@@ -272,6 +274,164 @@ class ExchangeTest(ExchangeCase):
         self.assertNotIn(bare, calls)
         self.assertEqual(self._git(bare, "for-each-ref", "--format=%(refname)", "refs/heads/board").strip(),
                          "refs/heads/board")
+
+
+def question(ident, **extra):
+    item = {"id": ident, "kind": "decision", "ask": "Approve A?", "explain": "A long enough explanation of what is going on here.",
+            "terms": {}, "options": [{"id": "a", "do": "A", "gain": "g", "cost": "c"}, {"id": "b", "do": "B", "gain": "g", "cost": "c"}],
+            "steps": [], "pick": "a", "because": "because", "adviceFrom": None, "undo": "easy", "blocks": [], "about": [],
+            "asked": "2026-01-01T00:00:00+00:00", "by": "tester", "state": "waiting", "answer": None, "home": None,
+            "doneAt": None, "why": None, "missing": []}
+    item.update(extra)
+    return item
+
+
+class MergeTest(ExchangeCase):
+    def test_an_answer_survives_a_changed_question_as_a_new_question(self):
+        self.seed(("decisions/q1.json", question("q1")))
+        a, b = self.two_clones()
+        sa, sb = self.open_store(a), self.open_store(b)
+
+        def answer(read):
+            item = dict(read("decisions/q1.json"))
+            item["state"] = "answered"
+            item["answer"] = {"option": "a", "words": "yes", "at": "2026-01-02T10:00:00+00:00", "by": "owner"}
+            return ({"decisions/q1.json": item}, None)
+
+        def rewrite(read):
+            item = dict(read("decisions/q1.json"))
+            item["ask"] = "Approve B instead?"
+            item["asked"] = "2026-01-03T10:00:00+00:00"
+            return ({"decisions/q1.json": item}, None)
+
+        sb.change(answer, "answer q1")
+        sa.change(rewrite, "ask again")
+        self.assertEqual(sa.exchange(), "pushed")
+        self.assertEqual(sb.exchange(), "pushed")
+        self.settle(sa, sb)
+        for s in (sa, sb):
+            answered = s.read("decisions/q1.json")
+            self.assertEqual(answered["ask"], "Approve A?")
+            self.assertEqual(answered["state"], "answered")
+            self.assertEqual(answered["answer"]["words"], "yes")
+            again = s.read("decisions/q1-2.json")
+            self.assertEqual(again["id"], "q1-2")
+            self.assertEqual(again["ask"], "Approve B instead?")
+            self.assertEqual(again["state"], "waiting")
+            self.assertIsNone(again["answer"])
+
+    def test_two_steps_two_limits_and_a_removal_all_stay(self):
+        p = part("p1")
+        p["steps"] = [{"name": "one"}, {"name": "two"}]
+        p["after"] = ["x", "y"]
+        self.seed(("parts/p1.json", p))
+        a, b = self.two_clones()
+        sa, sb = self.open_store(a), self.open_store(b)
+
+        def step(name, at):
+            def write(read):
+                item = dict(read("parts/p1.json"))
+                item["steps"] = [dict(s, **({"done": at} if s["name"] == name else {})) for s in item["steps"]]
+                item["after"] = [x for x in item["after"] if x != "x"] if name == "one" else item["after"] + ["z"]
+                item["at"] = at
+                return ({"parts/p1.json": item}, None)
+            return write
+
+        def limit(name, value):
+            def write(read):
+                data = dict(read("board.json"))
+                data["limits"] = dict(data["limits"], **{name: value})
+                return ({"board.json": data}, None)
+            return write
+
+        sa.change(step("one", "2026-01-02T10:00:00+00:00"), "one done")
+        sb.change(step("two", "2026-01-03T10:00:00+00:00"), "two done")
+        sa.change(limit("recordBehindMinutes", 30), "limit a")
+        sb.change(limit("questionHours", 48), "limit b")
+        self.assertEqual(sa.exchange(), "pushed")
+        self.assertEqual(sb.exchange(), "pushed")
+        self.settle(sa, sb)
+        for s in (sa, sb):
+            item = s.read("parts/p1.json")
+            self.assertEqual([(st["name"], st.get("done")) for st in item["steps"]],
+                             [("one", "2026-01-02T10:00:00+00:00"), ("two", "2026-01-03T10:00:00+00:00")])
+            self.assertEqual(item["after"], ["y", "z"])
+            limits = s.read("board.json")["limits"]
+            self.assertEqual(limits["recordBehindMinutes"], 30)
+            self.assertEqual(limits["questionHours"], 48)
+
+    def test_the_loser_of_a_changed_value_is_named_in_the_merge_commit(self):
+        self.seed(("parts/p1.json", part("p1")))
+        a, b = self.two_clones()
+        sa, sb = self.open_store(a), self.open_store(b)
+        self.set_field(sa, "parts/p1.json", "note", "from a", "2026-01-01T10:00:00+00:00")
+        self.set_field(sb, "parts/p1.json", "note", "from b", "2026-01-02T10:00:00+00:00")
+        self.assertEqual(sa.exchange(), "pushed")
+        self.assertEqual(sb.exchange(), "pushed")
+        self.assertEqual(sb.read("parts/p1.json")["note"], "from b")
+        message = self._git(b, "log", "-1", "--format=%B", "refs/heads/board")
+        self.assertIn("Left out", message)
+        self.assertIn("parts/p1.json note", message)
+
+    def test_without_times_the_remote_value_wins(self):
+        self.seed()
+        a, b = self.two_clones()
+        sa, sb = self.open_store(a), self.open_store(b)
+
+        def limit(value):
+            def write(read):
+                data = dict(read("board.json"))
+                data["limits"] = dict(data["limits"], questionHours=value)
+                return ({"board.json": data}, None)
+            return write
+
+        sa.change(limit(12), "from a")
+        sb.change(limit(48), "from b")
+        self.assertEqual(sa.exchange(), "pushed")
+        self.assertEqual(sb.exchange(), "pushed")
+        self.assertEqual(sb.read("board.json")["limits"]["questionHours"], 12)
+
+    def test_a_push_that_is_not_a_boolean_stays_local(self):
+        s = self.open_store(self.origin)
+        s.create(settings(push="false"))
+        self.assertTrue(s.exchange().startswith("local only"))
+        self.assertEqual(self._git(self.remote, "for-each-ref", "--format=%(refname)", "refs/heads/board"), "")
+
+    def test_exchange_pushes_the_commit_it_checked(self):
+        s = self.open_store(self.origin)
+        s.create(settings())
+        s.change(lambda read: ({"notes/n1.json": note("n1")}, None), "note n1")
+        seen, real = [], store_merge.push
+
+        def spy(store_, url, sha, ref):
+            seen.append((sha, ref, store_._rev_parse(ref)))
+            return real(store_, url, sha, ref)
+
+        with mock.patch.object(store_merge, "push", spy):
+            self.assertEqual(s.exchange(), "pushed")
+        self.assertRegex(seen[0][0], r"^[0-9a-f]{40}$")
+        self.assertEqual(seen[0][1], "refs/heads/board")
+        self.assertEqual(seen[0][2], seen[0][0])
+        self.assertEqual(self._git(self.remote, "rev-parse", "refs/heads/board").strip(), seen[0][0])
+
+    def test_exchange_goes_round_again_when_the_branch_moved_meanwhile(self):
+        s = self.open_store(self.origin)
+        s.create(settings())
+        s.change(lambda read: ({"notes/n1.json": note("n1")}, None), "note n1")
+        seen, real, other = [], store_merge.push, self.open_store(self.origin)
+
+        def spy(store_, url, sha, ref):
+            seen.append(sha)
+            if len(seen) == 1:
+                other.change(lambda read: ({"notes/n2.json": note("n2")}, None), "note n2")
+                return "rejected: the branch moved"
+            return real(store_, url, sha, ref)
+
+        with mock.patch.object(store_merge, "push", spy):
+            self.assertEqual(s.exchange(), "pushed")
+        self.assertEqual(len(seen), 2)
+        self.assertNotEqual(seen[0], seen[1])
+        self.assertEqual(sorted(s.all("notes/")), ["notes/n1.json", "notes/n2.json"])
 
 
 if __name__ == "__main__":

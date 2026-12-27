@@ -1,6 +1,5 @@
 """Git facts: branches, worktrees, tags and recent activity."""
-import datetime, os, re, subprocess, time
-from concurrent.futures import ThreadPoolExecutor
+import datetime, hashlib, os, re, subprocess, time
 from .. import project as pj
 
 NAME, EVERY, FETCH_EVERY = "git", 120, 300
@@ -126,7 +125,8 @@ def _local_rows(project, main, main_exists, modern):
             pair = parts[3].split()
             ahead = _int(pair[0]) if len(pair) > 0 else 0
             behind = _int(pair[1]) if len(pair) > 1 else 0
-            rows.append({"name": parts[0], "sha": parts[1], "at": _iso(_int(parts[2])), "ahead": ahead, "behind": behind})
+            rows.append({"name": parts[0], "sha": parts[1], "at": _iso(_int(parts[2])), "ahead": ahead, "behind": behind,
+                         "_ts": _int(parts[2])})
         return rows
     fmt = "%(refname:short)%09%(objectname)%09%(committerdate:unix)"
     out = pj.git(project, "for-each-ref", "--format=" + fmt, "refs/heads", check=False)
@@ -140,8 +140,6 @@ def _local_rows(project, main, main_exists, modern):
     rows.sort(key=lambda row: row["_ts"], reverse=True)
     for row in rows[:60]:
         row["ahead"], row["behind"] = _left_right(project, main, row["sha"]) if main_exists else (0, 0)
-    for row in rows:
-        row.pop("_ts", None)
     return rows
 
 
@@ -161,20 +159,48 @@ def _unpushed(project, sha):
     return _int(out, 0)
 
 
-def _branches(project, main, main_exists, modern):
+def _remote_digest(remote):
+    text = "\n".join("%s %s" % (name, remote[name]["sha"]) for name in sorted(remote))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _unpushed_cache(project):
+    return os.path.join(project.state_dir, ".git-unpushed.json")
+
+
+def _branches(project, main, main_exists, modern, rows=None):
     remote = _remote_rows(project)
-    rows = _local_rows(project, main, main_exists, modern)
-    seen = set()
+    digest = _remote_digest(remote)
+    cache = pj.read_json(_unpushed_cache(project), None)
+    if not isinstance(cache, dict) or cache.get("remote") != digest:
+        cache = {"remote": digest, "counts": {}}
+    counts = cache.get("counts") if isinstance(cache.get("counts"), dict) else {}
+    if rows is None:
+        rows = _local_rows(project, main, main_exists, modern)
+    seen, dirty = set(), False
     for row in rows:
         seen.add(row["name"])
         row["remote"] = row["name"] in remote
-        row["unpushed"] = _unpushed(project, row["sha"])
+        sha = row["sha"]
+        if sha in counts and isinstance(counts.get(sha), int):
+            row["unpushed"] = counts[sha]
+        else:
+            row["unpushed"] = _unpushed(project, sha)
+            counts[sha] = row["unpushed"]
+            dirty = True
+        row.pop("_ts", None)
     for name, info in remote.items():
         if name in seen:
             continue
         ahead, behind = _left_right(project, main, info["sha"]) if main_exists else (0, 0)
         rows.append({"name": name, "sha": info["sha"], "at": _iso(info["ts"]), "ahead": ahead, "behind": behind,
                      "remote": True, "unpushed": 0})
+    if dirty:
+        try:
+            os.makedirs(project.state_dir, mode=0o700, exist_ok=True)
+            pj.write_json(_unpushed_cache(project), {"remote": digest, "counts": counts})
+        except OSError:
+            pass
     rows.sort(key=lambda row: row["name"])
     return rows
 
@@ -194,90 +220,11 @@ def _rev_count(project, *args):
     return _int(pj.git(project, "rev-list", "--count", *args, check=False), 0)
 
 
-def _worktree_entries(project):
-    out = pj.git(project, "worktree", "list", "--porcelain")
-    entries, current = [], None
-    for line in out.splitlines():
-        if line.startswith("worktree "):
-            if current:
-                entries.append(current)
-            current = {"path": line[9:].strip(), "branch": None, "sha": None, "bare": False}
-        elif current is None:
-            continue
-        elif line.startswith("HEAD "):
-            sha = line[5:].strip()
-            current["sha"] = None if not sha or set(sha) <= {"0"} else sha
-        elif line.startswith("branch "):
-            ref = line[7:].strip()
-            current["branch"] = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
-        elif line.strip() == "bare":
-            current["bare"] = True
-    if current:
-        entries.append(current)
-    return [entry for entry in entries if not entry["bare"]]
+from . import git_trees
 
 
-def _nested_excludes(path, all_paths):
-    base = os.path.normpath(os.path.abspath(path))
-    out = []
-    for other in all_paths:
-        target = os.path.normpath(os.path.abspath(other))
-        if target != base and target.startswith(base + os.sep):
-            out.append(":(exclude,literal)" + os.path.relpath(target, base).replace(os.sep, "/"))
-    return out
-
-
-def _parse_status(text):
-    tokens, changed, index = text.split("\0"), [], 0
-    while index < len(tokens):
-        token = tokens[index]
-        index += 1
-        if not token or len(token) < 3:
-            continue
-        status, rel = token[:2], token[3:]
-        if rel:
-            changed.append(rel)
-        if "R" in status or "C" in status:
-            index += 1
-    return changed
-
-
-def _worktree_facts(project, entry, all_paths):
-    path = entry["path"]
-    changed = []
-    if os.path.isdir(path):
-        args = ["--no-optional-locks", "-C", path, "status", "--porcelain=v1", "-z", "-uall", "--", "."]
-        args.extend(_nested_excludes(path, all_paths))
-        try:
-            changed = _parse_status(pj.git(project, *args, timeout=5, check=False))
-        except (pj.GitError, subprocess.TimeoutExpired, OSError):
-            changed = []
-    times = []
-    if entry["sha"]:
-        stamp = pj.git(project, "-C", path, "show", "-s", "--format=%ct", entry["sha"], check=False, timeout=5)
-        if stamp.strip():
-            times.append(float(_int(stamp, 0)))
-    for rel in changed[:200]:
-        try:
-            times.append(os.lstat(os.path.join(path, rel)).st_mtime)
-        except OSError:
-            pass
-    return {"path": path, "branch": entry["branch"], "sha": entry["sha"],
-            "movedAt": _iso(max(times)) if times else None, "dirty": bool(changed)}
-
-
-def _worktrees(project):
-    entries = _worktree_entries(project)
-    all_paths = [entry["path"] for entry in entries]
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(entries)))) as pool:
-        futures = [pool.submit(_worktree_facts, project, entry, all_paths) for entry in entries]
-        out = []
-        for future in futures:
-            try:
-                out.append(future.result())
-            except Exception:
-                out.append({"path": "", "branch": None, "sha": None, "movedAt": None, "dirty": False})
-    return out
+def _worktrees(project, commit_times=None):
+    return git_trees.worktrees(project, commit_times)
 
 
 def collect(project, settings, before):
@@ -286,10 +233,13 @@ def collect(project, settings, before):
     main = resolve_ref(project, raw_main)
     main_exists = _ref_exists(project, main)
     main_sha = pj.git(project, "rev-parse", "--verify", "--quiet", main, check=False) if main_exists else None
+    modern = _modern(project)
+    local = _local_rows(project, main, main_exists, modern)
+    commit_times = {row["sha"]: row.get("_ts") for row in local if row.get("_ts") is not None}
     facts = {
         "mainRef": raw_main, "mainSha": main_sha or None,
-        "branches": _branches(project, main, main_exists, _modern(project)),
-        "worktrees": _worktrees(project), "tags": _tags(project),
+        "branches": _branches(project, main, main_exists, modern, local),
+        "worktrees": _worktrees(project, commit_times), "tags": _tags(project),
         "commits24h": _rev_count(project, "--all", "--since=24.hours"),
         "merges24h": _rev_count(project, "--all", "--merges", "--since=24.hours"),
     }

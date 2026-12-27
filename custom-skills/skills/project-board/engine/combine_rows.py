@@ -3,9 +3,9 @@
 import re
 
 try:
-    from engine import combine_parts as P
+    from engine import combine_parts as P, safe
 except ImportError:  # the engine started from inside its own folder
-    import combine_parts as P
+    import combine_parts as P, safe
 
 LIMITS = {"recordBehindMinutes": 60, "questionHours": 24, "silentMinutes": 20}
 MAP_LABEL = "wayfinder:map"
@@ -42,7 +42,7 @@ def terms_of(item, known):
 def advice_of(item, ctx):
     """adviceFrom as {label, url}: a ticket or a document becomes a link, a text stays a label."""
     value = item.get("adviceFrom")
-    if isinstance(value, dict): return {"label": value.get("label"), "url": value.get("url")} if value.get("label") else None
+    if isinstance(value, dict): return {"label": value.get("label"), "url": safe.no_login(value.get("url"))} if value.get("label") else None
     return P.ref_link(value, ctx) or plain(value)
 
 def maybe_answered(item, ctx):
@@ -73,9 +73,10 @@ def waiting_rows(decisions, terms, ctx, checks):
             "about": [P.ref_link(a, ctx) or {"label": None if isinstance(a, dict) else str(a), "url": None} for a in P.seq(item.get("about"))],
             "source": P.ref_link(item.get("home"), ctx) or plain(item.get("home")), "full": not missing, "missing": missing,
             "old": (P.age(P.newest(asked, checks.get(item.get("id"))), ctx["now"]) or 0) > ctx["limits"]["questionHours"] * 60,
-            "maybeAnswered": why,
+            "maybeAnswered": why, "later": bool(item.get("later")),
         })
-    rows.sort(key=lambda row: (not row["blocks"], -len(row["blocks"]), -(P.age(row["asked"], ctx["now"]) or 0), str(row["id"])))
+    rows.sort(key=lambda row: (bool(row.get("later")), not row["blocks"], -len(row["blocks"]),
+                               -(P.age(row["asked"], ctx["now"]) or 0), str(row["id"])))
     return rows, extra
 
 def readable(text, ctx):
@@ -144,7 +145,7 @@ def guess_rows(record, facts, ctx):
     for entry in P.listing(fact(facts, "guesses").get("guesses")):
         key = str(entry.get("key") or "")
         if key not in dismissed and P.number(key) not in named:
-            rows.append({"title": entry.get("title"), "why": entry.get("why"), "label": entry.get("label"), "url": entry.get("url")})
+            rows.append({"title": entry.get("title"), "why": entry.get("why"), "label": entry.get("label"), "url": safe.no_login(entry.get("url"))})
     return rows
 
 def lane_rows(settings, parts):
@@ -201,12 +202,17 @@ def now_rows(ctx):
 
 def test_rows(parts, ctx):
     """page-data.md `tests`: the newest runs, at most 10, with the part whose branch head they ran on."""
-    owner = {}
-    for part in parts:
-        for branch in P.on_branch(part, ctx, ctx["git_branches"], "name"):
-            if branch.get("sha"): owner.setdefault(str(branch["sha"]), part.get("id"))
-    rows = [{"name": r.get("name"), "at": r.get("at"), "commit": r.get("commit"), "part": owner.get(str(r.get("commit"))),
-             "ok": r.get("ok") if isinstance(r.get("ok"), bool) else None} for r in ctx["runs"]]
+    rows = []
+    for row in ctx["runs"]:
+        head = P.run_head(row.get("commit"), ctx)
+        part_id = None
+        if head is not None:
+            name = head.get("branch") or head.get("name")
+            found = P.branch_part(name, ctx)
+            if found in ctx["part_ids"]:
+                part_id = found
+        rows.append({"name": row.get("name"), "at": row.get("at"), "commit": row.get("commit"), "part": part_id,
+                     "ok": row.get("ok") if isinstance(row.get("ok"), bool) else None})
     return P.newest_first(rows)[:10]
 
 def note_rows(record):
@@ -216,7 +222,7 @@ def note_rows(record):
 
 def list_rows(facts):
     """page-data.md `lists`."""
-    return [{"name": l.get("name"), "total": l.get("total"), "done": l.get("done"), "next": l.get("next"), "url": l.get("url")}
+    return [{"name": l.get("name"), "total": l.get("total"), "done": l.get("done"), "next": l.get("next"), "url": safe.no_login(l.get("url"))}
             for l in P.listing(fact(facts, "lists").get("lists"))]
 
 def doc_url(entry, ctx):

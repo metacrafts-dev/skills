@@ -56,7 +56,7 @@ class TestlogsAdapterTest(BoardTest):
     def test_only_last_64kb_and_newest_50_files(self):
         repo = self.repo()
         now = int(datetime.datetime.now().timestamp())
-        big = "passed\ncommit 1111111\n" + "x" * 70000 + "\nend\n"
+        big = "passed\ncommit 1111111\n" + "x" * 300000 + "\nend\n"
         big_path = self._log(repo, "big.log", big, now - 1)
         cfg = {"glob": "logs/*.log", "pass": r"passed", "fail": r"failed",
                "commit": r"commit ([0-9a-f]{7,40})", "name": r"logs/([a-z0-9]+)\.log$"}

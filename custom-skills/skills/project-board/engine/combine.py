@@ -1,9 +1,9 @@
 """The record and the facts of a project as the data of its pages (guides/page-data.md). Pure."""
 
 try:
-    from engine import combine_changes as C, combine_parts as P, combine_rows as R
+    from engine import combine_changes as C, combine_parts as P, combine_rows as R, safe
 except ImportError:  # the engine started from inside its own folder
-    import combine_changes as C, combine_parts as P, combine_rows as R
+    import combine_changes as C, combine_parts as P, combine_rows as R, safe
 
 def context(parts, facts, settings, now):
     """Everything the rules need to know, read once."""
@@ -13,7 +13,7 @@ def context(parts, facts, settings, now):
     rows = P.listing(docs.get("docs"))
     return {
         "now": P.when(now), "now_text": now, "limits": R.limits_of(settings),
-        "repo": github.get("url") if isinstance(github.get("url"), str) else None,
+        "repo": safe.no_login(github.get("url")) if isinstance(github.get("url"), str) else None,
         "git": git, "git_branches": P.listing(git.get("branches")), "worktrees": P.listing(git.get("worktrees")),
         "issues": {n: i for i in P.listing(github.get("issues")) for n in [P.number(i.get("number"))] if n},
         "prs": prs, "pr_numbers": {n: p for p in prs for n in [P.number(p.get("number"))] if n},
@@ -62,9 +62,13 @@ def build(record, facts, sources, before, now):
     extra += [{"what": "These parts wait for each other", "why": ", ".join(waiting_for), "label": None, "url": None} for waiting_for in P.cycles(parts)]
     extra += [{"what": "Ticket #%d is named by two parts" % n, "why": "%s and %s" % (names.get(first) or first, names.get(second) or second), "label": None, "url": None} for n, first, second in ctx["clashes"]]
     extra += R.report_risks(facts, ctx)
+    docs_facts = R.fact(facts, "docs")
+    hidden_rows = P.listing(docs_facts.get("hidden"))
+    denied_docs = P.whole(docs_facts.get("deniedCount")) + sum(1 for row in hidden_rows if row.get("why") == "denied path")
     page = {
         "meta": {"project": settings.get("name") or None, "slug": None, "snapshot": False, "generated": now, "recordAt": record_at,
-                 "recordBehind": C.record_behind(parts, ctx, record_at, checks.get("*")), "sources": source_rows, "days": []},
+                 "recordBehind": C.record_behind(parts, ctx, record_at, checks.get("*")), "sources": source_rows, "days": [],
+                 "deniedDocs": denied_docs},
         "waiting": waiting, "guesses": R.guess_rows(record, facts, ctx), "carrying": R.carrying_rows(decisions),
         "decided": R.decided_rows(decisions, facts, ctx), "lanes": lanes, "parts": rows, "now": R.now_rows(ctx),
         "changes": [], "smaller": C.smaller(ctx), "risks": [], "lists": R.list_rows(facts), "tests": R.test_rows(parts, ctx),
