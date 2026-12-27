@@ -36,3 +36,8 @@ Create a folder under `custom-skills/skills/<skill-name>/` with a `SKILL.md`
 (name, description frontmatter + instructions). That's it — the plugin picks up
 every folder there. Commit and push, then reinstall the plugin or run
 `/plugin` → update to see it on other machines.
+
+## License
+
+[MIT](LICENSE). The Readex Pro fonts in `project-board` keep their own license,
+the [SIL Open Font License](custom-skills/skills/project-board/page/fonts/OFL.txt).
