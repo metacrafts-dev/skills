@@ -12,7 +12,7 @@ body { margin: 0; background: var(--page); color: var(--text); font: 350 1rem/1.
 h1, h2, h3, h4, p, ul, ol, dl, dd, figure, pre { margin: 0; }
 a { color: var(--track); text-underline-offset: .2em; text-decoration-thickness: 1px; }
 :focus-visible { outline: 2px solid var(--track); outline-offset: 3px; }
-button, input { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; }
 code, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .875em; }
 .wrap { max-width: 46rem; margin-inline: auto; padding-inline: 1rem; }
 [data-page="roadmap"] .wrap, [data-page="documents"] .wrap { max-width: 72rem; }
@@ -49,7 +49,7 @@ main { padding-block: 1.5rem 3rem; }
 .sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
 .sec-head .t { margin-block-end: 0; }
 .sec-head .btn { padding-inline-end: 0; }
-.rows > * + * { border-top: 1px solid var(--line); }
+.rows > .more { border-top: 1px solid var(--line); }
 .row { display: block; width: 100%; min-height: 44px; padding: .7rem 0; text-align: start; background: none; border: 0; color: inherit; text-decoration: none; cursor: pointer; }
 [data-needs] .row { padding-block: 10px; }
 .row-main { display: block; }
@@ -59,6 +59,9 @@ main { padding-block: 1.5rem 3rem; }
 .miss { color: var(--quiet); text-decoration: underline dashed; text-underline-offset: .2em; } .plain { text-decoration: none; }
 .bad { color: var(--bad); }
 .empty, .more { padding-block: .7rem; color: var(--quiet); }
+.misses { list-style: disc; padding-inline-start: 1.25rem; margin-block: .25rem .75rem; }
+.daypick { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; margin-block-start: .5rem; } .daypick .lab { margin: 0; }
+.dayselect { min-height: 36px; padding-inline: .5rem; background: none; border: 1px solid var(--line); border-radius: 2px; color: inherit; } .newdata .btn { min-height: 0; padding-inline: 0; color: var(--track); }
 .count { margin-inline-start: .5rem; color: var(--quiet); font-weight: 350; }
 .side { margin-block: 1.5rem; }
 .side > summary { min-height: 44px; padding-block: .7rem; color: var(--quiet); cursor: pointer; }

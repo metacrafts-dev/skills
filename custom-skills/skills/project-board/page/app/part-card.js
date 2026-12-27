@@ -19,6 +19,9 @@
         bug.label ? [' ', B.link(bug.label, bug.url)] : null));
     }
     if (p.conflict) c.appendChild(el('p', { class: 'needline' }, 'Two sources disagree: ' + p.conflict));
+    if (p.tests === 'passed' || p.tests === 'failed' || p.tests === 'unknown') {
+      c.appendChild(el('p', { class: p.tests === 'failed' ? 'bad' : p.tests === 'unknown' ? 'miss' : null }, 'tests ' + p.tests));
+    }
     fact(dl, 'State', [B.stateWords(p), '. ', p.evidence || el('span', { class: 'miss' }, 'no evidence yet')]);
     fact(dl, 'Last moved', B.ago(p.moved) || el('span', { class: 'miss' }, 'not known'));
     c.appendChild(dl);

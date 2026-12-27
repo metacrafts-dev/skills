@@ -29,6 +29,8 @@
       if (adv) sub.push(adv); else if (item.kind !== 'action') sub.push(el('span', { class: 'miss' }, 'no advice yet'));
       if (sub.length) sub.push(' · ');
       sub.push(asked(item));
+      if (item.old) sub.push(' · not confirmed for a day');
+      if (item.maybeAnswered) sub.push(' · maybe answered');
       root.appendChild(el('a', { class: 'row', href: 'decisions.html#' + encodeURIComponent(item.id || '') },
         el('span', { class: 'row-main' }, item.ask), el('span', { class: 'row-sub' }, sub)));
     }
@@ -63,7 +65,11 @@
     list.forEach(function (item, i) {
       var c = { item: item }, sub; // the question is the heading of the item and the button that unfolds it
       c.panel = el('div', { class: 'unfold', id: 'card-' + i, hidden: true }, el('div', null, B.card(item)));
-      sub = el('span', { class: 'row-sub quiet' }, asked(item), item.kind === 'action' ? ', only you can do this' : null);
+      var line = asked(item);
+      if (item.old) line += ', not confirmed for a day';
+      if (item.maybeAnswered) line += ', maybe answered';
+      if (item.kind === 'action') line += ', only you can do this';
+      sub = el('span', { class: 'row-sub quiet' }, line);
       sub.style.fontWeight = '350';
       c.btn = el('button', { class: 'row', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'card-' + i },
         el('span', { class: 'row-main' }, item.ask), sub);

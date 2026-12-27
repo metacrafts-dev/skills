@@ -70,8 +70,13 @@
     var c = el('article', { class: 'card' }), live = el('span', { class: 'live', role: 'status' });
     var opts = item.options || [], steps = item.steps || [], action = item.kind === 'action';
     var pick = opts.filter(function (o) { return o.id === item.pick; })[0] || null, src = item.source && item.source.label ? item.source : null;
-    if (item.full === false) c.appendChild(el('p', { class: 'miss' }, 'Not fully explained yet'));
+    if (item.full === false) {
+      var missing = item.missing || [], box = el('div', { class: 'notfull' }, el('p', { class: 'miss' }, 'Not fully explained yet'));
+      if (missing.length) box.appendChild(el('ul', { class: 'misses' }, missing.map(function (m) { return el('li', { class: 'miss' }, m); })));
+      c.appendChild(box);
+    }
     if (item.explain) c.appendChild(el('div', null, t('What is going on'), el('p', null, item.explain)));
+    if (item.maybeAnswered) c.appendChild(el('p', { class: 'needline' }, 'Maybe answered: ' + item.maybeAnswered));
     if (action) {
       put(c, advice(item, null));
       put(c, words(item));

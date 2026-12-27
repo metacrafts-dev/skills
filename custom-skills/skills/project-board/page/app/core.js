@@ -6,7 +6,7 @@ window.BOARD = window.BOARD || {};
   var FILES = {
     home: ['meta', 'waiting', 'lanes', 'parts', 'now', 'changes', 'risks'],
     decisions: ['meta', 'waiting', 'guesses', 'carrying', 'decided'],
-    roadmap: ['meta', 'lanes', 'parts'],
+    roadmap: ['meta', 'lanes', 'parts', 'lists', 'tests'],
     documents: ['meta', 'docs', 'notes']
   };
   var ARABIC = /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
@@ -97,7 +97,8 @@ window.BOARD = window.BOARD || {};
     for (i = 0; i < (p.after || []).length; i++) { a = B.anchor(p.after[i], line, seen); if (a > best) best = a; }
     return best;
   };
-  B.done = function (p) { return !!(p && DONE[p.state]); }; B.active = function (p) { return !!(p && ACTIVE[p.state]); }; B.group = function (p) { return B.done(p) ? 'done' : B.active(p) ? 'now' : 'plan'; };
+  B.partlyMerged = function (p) { return !!(p && p.state === 'merged' && p.stateNote === 'partly merged'); };
+  B.done = function (p) { return !!(p && DONE[p.state] && !B.partlyMerged(p)); }; B.active = function (p) { return !!(p && (ACTIVE[p.state] || B.partlyMerged(p))); }; B.group = function (p) { return B.done(p) ? 'done' : B.active(p) ? 'now' : 'plan'; };
   B.broken = function (p) { return !!(p && p.bug && B.done(p)); }; B.stateWord = function (p) { return (p && p.stateNote) || (p && p.state) || 'state not known'; };
   B.mark = function (p) {
     var m = B.el('span', { class: 'mark ' + (B.broken(p) ? 'bad' : B.group(p)), 'aria-hidden': 'true' });
@@ -178,8 +179,8 @@ window.BOARD = window.BOARD || {};
     B.missing = [];
     if (!left) { done(); return; }
     files.forEach(function (n) {
-      var s = B.el('script', { src: 'data/' + n + '.js' });
-      s.onload = s.onerror = function () { if (!B[n]) B.missing.push('data/' + n + '.js'); if (--left === 0) { B.missing.sort(); done(); } };
+      var s = B.el('script', { src: B.dataPath(n + '.js') });
+      s.onload = s.onerror = function () { if (!B[n]) B.missing.push(B.dataPath(n + '.js')); if (--left === 0) { B.missing.sort(); done(); } };
       document.head.appendChild(s);
     });
   }

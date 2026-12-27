@@ -31,7 +31,12 @@
     return hits.length > 2 ? hits.slice(0, -1).join(', ') + ' and ' + hits[hits.length - 1] : hits.join(' and ');
   }
 
-  function fail(d) { d.box.replaceWith(el('pre', null, el('code', null, d.src))); }
+  function fail(d, note) {
+    var box = el('div', { class: 'mermaid' });
+    if (note) box.appendChild(el('p', { class: 'miss' }, note));
+    box.appendChild(el('pre', null, el('code', null, d.src)));
+    d.box.replaceWith(box); d.box = box;
+  }
   function draw() {
     var m = window.mermaid;
     if (!m) return;
@@ -66,7 +71,7 @@
     var d = { box: el('div', { class: 'mermaid' }, src), src: src, done: false };
     pre.replaceWith(d.box);
     diagrams.push(d);
-    if (window.mermaid) draw(); else script('lib/mermaid.min.js', function (ok) { if (ok) draw(); else fail(d); });
+    if (window.mermaid) draw(); else script('lib/mermaid.min.js', function (ok) { if (ok) draw(); else fail(d, 'The diagram program is not loaded yet.'); });
   }
 
   function render(body, src) {

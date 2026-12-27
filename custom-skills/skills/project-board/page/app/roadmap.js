@@ -149,6 +149,30 @@
         [{ state: 'merged', bug: {} }, 'broken'], [{ state: 'building', bug: {} }, el('span', { class: 'bad' }, 'has a bug')]]
         .forEach(function (x) { legend.appendChild(el('span', null, B.mark(x[0]), x[1])); });
     }
+    var extra = document.querySelector('[data-extras]');
+    if (extra) {
+      var lists = B.lists || [], runs = B.tests || [];
+      if (lists.length) {
+        extra.appendChild(el('details', { class: 'side' },
+          el('summary', null, 'Checklists', el('span', { class: 'count' }, String(lists.length))),
+          el('div', { class: 'rows' }, lists.map(function (l) {
+            var done = l.done === null || l.done === undefined ? 0 : l.done, total = l.total === null || l.total === undefined ? 0 : l.total;
+            return el('div', { class: 'row' }, el('span', { class: 'row-main' }, l.name),
+              el('span', { class: 'row-sub' }, done + ' of ' + total + ' done', l.next ? ' · ' + l.next : null,
+                l.url ? ' · ' : null, l.url ? B.link('Open', l.url) : null));
+          }))));
+      }
+      if (runs.length) {
+        extra.appendChild(el('details', { class: 'side' },
+          el('summary', null, 'Test runs', el('span', { class: 'count' }, String(runs.length))),
+          el('div', { class: 'rows' }, runs.map(function (t) {
+            var word = t.ok === true ? 'passed' : t.ok === false ? 'failed' : 'unknown', cls = t.ok === false ? 'bad' : word === 'unknown' ? 'miss' : null;
+            return el('div', { class: 'row' }, el('span', { class: 'row-main' }, t.name),
+              el('span', { class: 'row-sub' }, el('span', { class: cls }, word), ' · ' + (B.ago(t.at) || 'at an unknown time'),
+                ' · ', el('code', null, String(t.commit || '').slice(0, 8) || 'unknown')));
+          }))));
+      }
+    }
     if (mq) {
       if (mq.addEventListener) mq.addEventListener('change', render);
       else if (mq.addListener) mq.addListener(render);
