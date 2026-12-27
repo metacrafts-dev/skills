@@ -1,0 +1,160 @@
+"""Changes since the last snapshot, the smaller changes, the risks, the sources and the record behind (section 6). Pure."""
+
+import hashlib
+from datetime import timedelta
+
+try:
+    from engine import combine_parts as P
+except ImportError:  # the engine started from inside its own folder
+    import combine_parts as P
+
+ADAPTERS = ("git", "github", "agents", "docs", "runbook", "decisions", "lists", "testlogs", "lessons", "reports", "guesses")
+STATE_SOURCES = ("git", "github")
+SIX_HOURS = 360
+WEEK = 7 * 24 * 60
+
+def change_id(kind, part, subject, at):
+    """A stable id: the same kind, part, subject and minute always give the same id."""
+    moment = P.when(at)
+    raw = "\x1f".join([str(kind or ""), str(part or ""), str(subject or ""), str(int(moment.timestamp() // 60) if moment else 0)])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+def change(kind, part, subject, at, text, label=None, url=None):
+    """One line of page-data.md `changes`, with the id that lets the caller drop doubles."""
+    return {"id": change_id(kind, part, subject, at), "at": at, "kind": kind, "part": part, "text": text,
+            "label": label, "url": url}
+
+def state_sources(old_state, state):
+    """The adapters a change of state rests on."""
+    return list(STATE_SOURCES) + (["testlogs"] if "tested" in (old_state, state) else [])
+
+def later(text, than, minutes):
+    """Is this time more than minutes after another one?"""
+    return bool(P.when(text) and P.when(than) and P.when(text) - P.when(than) > timedelta(minutes=minutes))
+
+def sources_of(facts, sources, settings):
+    """page-data.md `sources`: what was read, when and whether it worked; which are healthy; which fail."""
+    on = settings.get("adapters") if isinstance(settings.get("adapters"), dict) else {}
+    rows, healthy, failing = [], {}, []
+    for name in list(ADAPTERS) + sorted((set(facts) | set(sources) | set(on)) - set(ADAPTERS)):
+        if name.startswith("_"): continue
+        said = sources.get(name) if isinstance(sources.get(name), dict) else {}
+        setting = on.get(name) if isinstance(on.get(name), dict) else {}
+        ok = isinstance(facts.get(name), dict) and said.get("ok") is not False
+        note = said.get("note") or (None if ok else "switched off in the record" if setting.get("on") is False
+                                    else "no facts" if setting.get("on") is True else "not read")
+        rows.append({"name": name, "at": said.get("at"), "ok": ok, "note": note})
+        healthy[name] = ok
+        if said.get("ok") is False or (setting.get("on") is True and not ok): failing.append((name, note))
+    return rows, healthy, failing
+
+def completion_time(part, ctx):
+    """When a part's work was closed, merged or its last step done."""
+    return P.newest(*([p.get("mergedAt") for p in P.part_prs(part, ctx)]
+                     + [i.get("closedAt") for i in P.part_issues(part, ctx)]
+                     + [s.get("done") for s in P.listing(part.get("steps"))]))
+
+def tag_of(row, ctx):
+    """The tag a released part is in: from the facts, else from its note."""
+    note = str(row.get("stateNote") or "")
+    return next((t for t in ctx["tags"] if "in version %s" % t.get("name") == note), None) or {"name": note.replace("in version ", ""), "at": None}
+
+def backfill(page, ctx, parts):
+    """A first run fills the last 7 days from close, merge and tag times."""
+    out = []
+    for row in page["parts"]:
+        part = parts.get(row["id"]) or {}
+        if row["state"] == "released":
+            tag = tag_of(row, ctx)
+            if P.fresh(tag.get("at"), ctx["now"], WEEK):
+                out.append(change("released", row["id"], tag.get("name"), tag.get("at"), "In version %s." % tag.get("name")))
+        elif row["state"] == "completed":
+            at = completion_time(part, ctx)
+            if P.fresh(at, ctx["now"], WEEK):
+                out.append(change("completed", row["id"], row["id"], at, "Completed: %s." % row["name"]))
+        for step in P.listing(part.get("steps")):
+            if P.fresh(step.get("done"), ctx["now"], WEEK):
+                out.append(change("step", row["id"], step.get("name"), step.get("done"),
+                                  "Step finished: %s." % P.cut(step.get("name"), 90)))
+    return P.newest_first(out)
+
+def changes(before, snapshot, page, ctx, parts, questions):
+    """Changes since the last snapshot: only where the sources were healthy both times."""
+    if not isinstance(before, dict):
+        return backfill(page, ctx, parts)
+    then = before.get("sources") or {}
+    def healthy(names):
+        return all(snapshot["sources"].get(name) and then.get(name) for name in names)
+    out = []
+    for row in page["parts"]:
+        pid, part = row["id"], parts.get(row["id"]) or {}
+        was = (before.get("parts") or {}).get(pid) or {}
+        old_state, state = was.get("state"), row["state"]
+        if healthy(state_sources(old_state, state)):
+            if state in P.ACTIVE and old_state not in P.ACTIVE:
+                out.append(change("started", pid, pid, row["moved"] or ctx["now_text"], "Started: %s." % row["name"]))
+            if state == "completed" and old_state != "completed":
+                out.append(change("completed", pid, pid, row["moved"] or ctx["now_text"], "Completed: %s." % row["name"]))
+            if state == "released" and old_state != "released":
+                tag = tag_of(row, ctx)
+                out.append(change("released", pid, tag.get("name"), tag.get("at") or row["moved"] or ctx["now_text"],
+                                  "In version %s." % tag.get("name")))
+        times = {s.get("name"): s.get("done") for s in P.listing(part.get("steps"))}
+        for step in row["steps"]:
+            if step["state"] == "done" and step["name"] not in (was.get("steps") or []):
+                out.append(change("step", pid, step["name"], times.get(step["name"]) or row["moved"] or ctx["now_text"],
+                                  "Step finished: %s." % P.cut(step["name"], 90)))
+        bug, old_bug = row["bug"], was.get("bug")
+        if bug and bug.get("what") != old_bug and (part.get("bug") or healthy(["github"])):
+            out.append(change("bug", pid, bug.get("what"), bug.get("since") or ctx["now_text"], "Bug found: %s" % bug.get("what"),
+                              bug.get("label"), bug.get("url")))
+        elif old_bug and not bug and (was.get("bugFrom") == "record" or healthy(["github"])):
+            out.append(change("fixed", pid, old_bug, row["moved"] or ctx["now_text"], "Fixed: %s" % old_bug))
+    for qid, question in (snapshot.get("questions") or {}).items():
+        was = (before.get("questions") or {}).get(qid) or {}
+        if question.get("state") in ("answered", "done") and was.get("state") not in ("answered", "done"):
+            out.append(change("decided", None, qid, question.get("at") or ctx["now_text"],
+                              "You decided: %s" % P.cut((questions.get(qid) or {}).get("ask"), 120)))
+    return P.newest_first(out)
+
+def smaller(ctx):
+    """Commits are only counted: the last day of them in one line."""
+    count, merges = P.whole(ctx["git"].get("commits24h")), P.whole(ctx["git"].get("merges24h"))
+    if not count or not ctx["now"]:
+        return {"count": 0, "since": None, "text": None}
+    text = "commits in the last 24 hours" + (", %d of them merges" % merges if merges else "")
+    return {"count": count, "since": (ctx["now"] - timedelta(hours=24)).isoformat(timespec="seconds"), "text": text}
+
+def record_behind(parts, ctx, record_at, check_stamp):
+    """Worktrees and branches of parts that moved long after the last record entry or check stamp."""
+    stamp, limit = P.newest(record_at, check_stamp), ctx["limits"]["recordBehindMinutes"]
+    hits = []
+    for part in parts:
+        for tree in P.on_branch(part, ctx, ctx["worktrees"], "branch"):
+            if later(tree.get("movedAt"), stamp, limit):
+                hits.append((tree.get("movedAt"), "Worktree of branch %s" % (tree.get("branch") or "?")))
+        for branch in P.on_branch(part, ctx, ctx["git_branches"], "name"):
+            if later(branch.get("at"), stamp, limit):
+                hits.append((branch.get("at"), "Branch %s" % (branch.get("name") or "?")))
+    since = P.newest(*[at for at, _ in hits])
+    if not since:
+        return None
+    return {"since": since, "what": "%s moved after the last record entry." % next(what for at, what in hits if at == since)}
+
+def risks(page, ctx, extra):
+    """Risks and doubts (section 6), plus what the caller found in the record."""
+    out = [{"what": "Two sources disagree about %s" % row["name"], "why": row["conflict"], "label": None, "url": None}
+           for row in page["parts"] if row["conflict"]]
+    run = P.latest(ctx["runs"])
+    if run and run.get("ok") is False:
+        out.append({"what": "The newest test run failed", "why": str(run.get("name") or "the newest run"), "label": None, "url": None})
+    for branch in ctx["git_branches"]:
+        minutes = P.age(branch.get("at"), ctx["now"]) or 0
+        if (P.whole(branch.get("unpushed")) or (branch.get("remote") is False and P.whole(branch.get("ahead")))) and minutes > SIX_HOURS:
+            out.append({"what": "Branch %s has commits that are on no remote" % branch.get("name"),
+                        "why": "its last commit is %d hours old" % (minutes // 60), "label": branch.get("name"),
+                        "url": "%s/tree/%s" % (ctx["repo"], branch.get("name")) if ctx["repo"] else None})
+    out += [{"what": "A document is hidden", "why": doc.get("why"), "label": None, "url": None} for doc in ctx["hidden"]]
+    if page["meta"]["recordBehind"]:
+        out.append({"what": "The record is behind", "why": page["meta"]["recordBehind"]["what"], "label": None, "url": None})
+    return out + list(extra)
