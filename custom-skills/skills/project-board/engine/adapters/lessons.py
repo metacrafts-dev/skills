@@ -41,10 +41,11 @@ def collect(project, settings, before):
     tree = mdtext.Tree(project, settings)
     entries = _candidates(tree, deny)
     blobs = tree.blobs(entries)
-    used, rows = set(), []
+    used, rows, times = set(), [], {}
     for entry in entries:
         text = mdtext.text_of(blobs.get(entry["blob"]))
         if text is None: continue
+        if entry["ref"] not in times: times[entry["ref"]] = tree.commits(entry["ref"])
         fields, _ = mdtext.split_front_matter(text)
         if not fields: continue
         fallback = os.path.basename(entry["path"])[:-3].replace("-", " ").replace("_", " ")
@@ -55,6 +56,8 @@ def collect(project, settings, before):
                 at = fields[key].strip()
                 break
         rows.append({"id": _unique(safe.ident(entry["path"]) or "lesson", used),
-                     "title": title, "at": at, "url": None})
+                     "title": title, "at": at, "url": None, "line": mdtext.first_useful_sentence(text),
+                     "path": entry["path"], "ref": entry.get("ref"), "blob": entry.get("blob"),
+                     "updated": times[entry["ref"]].get(entry["path"])})
     rows.sort(key=lambda row: row.get("at") or "", reverse=True)
     return {"lessons": rows[:30]}

@@ -1,13 +1,17 @@
 """One operating-system timer runs `board sync --all` every two minutes."""
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 
-from . import project
+from . import VERSION, project, vtuple
 
 SERVICE = "project-board.service"
 TIMER = "project-board.timer"
+BASE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+TOOLS = ("git", "gh", "tailscale")
+SUFFIX = " sync --all"
 
 
 def _has_systemd():
@@ -59,11 +63,36 @@ def _env_value(name, default):
     return str(os.environ.get(name) or default)
 
 
+def _quote(value):
+    """A value for a unit file: as it is, or in double quotes when it is empty or has spaces, quotes or backslashes."""
+    text = str(value)
+    if text and not any(ch.isspace() for ch in text) and '"' not in text and "\\" not in text:
+        return text
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _fixed_path(bin_dir):
+    """The PATH of the unit: the bin folder, the usual system folders, and where git, gh and tailscale really are.
+
+    It never depends on the PATH of the tool that ran setup, so no tool rewrites what another tool wrote.
+    """
+    base = BASE_PATH.split(":")
+    extra = set()
+    for tool in TOOLS:
+        found = shutil.which(tool)
+        if not found:
+            continue
+        folder = os.path.dirname(os.path.realpath(found))
+        if folder not in base and folder != bin_dir:
+            extra.add(folder)
+    return ":".join([bin_dir] + base + sorted(extra))
+
+
 def _service(bin_dir):
     home = _env_value("HOME", os.path.expanduser("~"))
-    path = _env_value("PATH", "/usr/local/bin:/usr/bin:/bin")
     board = os.path.join(bin_dir, "board")
     return (
+        "# project-board %s\n"
         "[Unit]\n"
         "Description=Project board refresh\n"
         "After=network-online.target\n"
@@ -73,9 +102,32 @@ def _service(bin_dir):
         "Nice=15\n"
         "IOSchedulingClass=idle\n"
         "TimeoutStartSec=10min\n"
-        "Environment=HOME=%s PATH=%s\n"
-        "ExecStart=%s sync --all\n" % (home, path, board)
+        "Environment=%s %s\n"
+        "ExecStart=%s%s\n" % (VERSION, _quote("HOME=" + home), _quote("PATH=" + _fixed_path(bin_dir)), _quote(board), SUFFIX)
     )
+
+
+def _exec_target(text):
+    """The program an ExecStart line starts; None when there is no such line or it is not ours."""
+    match = re.search(r"^ExecStart=(.*)$", text, re.M)
+    value = match.group(1).strip() if match else ""
+    if not value.endswith(SUFFIX):
+        return None
+    target = value[:-len(SUFFIX)].strip()
+    if len(target) >= 2 and target[0] == target[-1] == '"':
+        target = target[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    return target
+
+
+def _current(path, board):
+    """Is the unit file there, made by this version or a newer one, and does it start the board we would start?"""
+    text = _read(path)
+    if text is None:
+        return False
+    found = re.search(r"^# project-board (\S+)", text, re.M)
+    if not found or vtuple(found.group(1)) < vtuple(VERSION):
+        return False
+    return _exec_target(text) == board
 
 
 def _timer():
@@ -141,8 +193,10 @@ def install():
     service_path = os.path.join(units, SERVICE)
     timer_path = os.path.join(units, TIMER)
     changed = False
-    changed = _write(service_path, _service(paths["bin"])) or changed
-    changed = _write(timer_path, _timer()) or changed
+    if not _current(service_path, os.path.join(paths["bin"], "board")):
+        changed = _write(service_path, _service(paths["bin"])) or changed
+    if _read(timer_path) != _timer():
+        changed = _write(timer_path, _timer()) or changed
     note = _linger_note(kind)
     if not changed:
         return "already there: the timer" + note

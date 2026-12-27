@@ -494,6 +494,7 @@ async function main() {
     code = failures ? 1 : 0;
   } catch (e) {
     check(part + ': the part ran to the end', false, String(e && e.message || e));
+    check(part + ': no script errors', errors.length === 0, errors.slice(0, 5));  // said even when a check of this data could not run
     code = 1;
   } finally {
     try { if (ws) ws.close(); } catch (e) { /* closed */ }

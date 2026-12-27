@@ -78,7 +78,8 @@ def _unique(base, used):
     used.add(found)
     return found
 
-def _adr_row(path, text, used):
+def _adr_row(entry, text, used, updated):
+    path = entry["path"]
     fields, body = mdtext.split_front_matter(text)
     stem = os.path.basename(path)[:-3].replace("-", " ").replace("_", " ")
     ask = mdtext.title(text, fallback=stem) or stem
@@ -86,7 +87,8 @@ def _adr_row(path, text, used):
     if status and status.startswith("superseded"):
         ask = ask + " (replaced)"
     return {"id": _unique(safe.ident(path) or "adr", used), "ask": ask, "words": None,
-            "at": _date_of(text, fields), "label": path, "url": None}
+            "at": _date_of(text, fields), "label": path, "url": None,
+            "path": path, "ref": entry.get("ref"), "blob": entry.get("blob"), "updated": updated}
 
 def _quoted(cells):
     for cell in cells:
@@ -97,7 +99,8 @@ def _quoted(cells):
                 if value: return value
     return None
 
-def _table_rows(path, text, used):
+def _table_rows(entry, text, used, updated):
+    path = entry["path"]
     stem = os.path.basename(path)[:-3]
     rows = []
     id_names = {"id", "key", "ref", "code", "#", "no", "number", "num"}
@@ -139,7 +142,8 @@ def _table_rows(path, text, used):
                     at = _norm_date(found.group(1))
                     break
             rows.append({"id": _unique("%s:%s" % (stem, raw_id), used), "ask": ask,
-                         "words": _quoted(cells), "at": at, "label": path, "url": None})
+                         "words": _quoted(cells), "at": at, "label": path, "url": None,
+                         "path": path, "ref": entry.get("ref"), "blob": entry.get("blob"), "updated": updated})
     return rows
 
 def _candidates(tree):
@@ -164,13 +168,15 @@ def collect(project, settings, before):
     adr, table = _candidates(tree)
     wanted = [e for e in adr + table if not safe.denied(e["path"], deny)]
     blobs = tree.blobs(wanted)
-    used, decided = set(), []
+    used, decided, times = set(), [], {}
     for entry in wanted:
         text = mdtext.text_of(blobs.get(entry["blob"]))
         if text is None: continue
+        if entry["ref"] not in times: times[entry["ref"]] = tree.commits(entry["ref"])
+        updated = times[entry["ref"]].get(entry["path"])
         if entry in adr:
-            decided.append(_adr_row(entry["path"], text, used))
+            decided.append(_adr_row(entry, text, used, updated))
         if entry in table:
-            decided.extend(_table_rows(entry["path"], text, used))
+            decided.extend(_table_rows(entry, text, used, updated))
     decided.sort(key=lambda row: row.get("at") or "", reverse=True)
     return {"decided": decided}

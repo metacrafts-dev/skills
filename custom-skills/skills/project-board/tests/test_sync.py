@@ -3,12 +3,12 @@ import importlib.util, json, os, shutil, subprocess, sys, time, types, unittest
 from unittest import mock
 from tests.base import BoardTest, SKILL_ROOT
 import engine
-from engine import inbox, project, setup, store as store_mod, sync
+from engine import inbox, project, setup, store as store_mod, sync, sync_sources
 
 WORKER = """
 import sys, time, types
 import engine
-from engine import project, sync
+from engine import project, sync, sync_sources
 repo, marker, nap, start = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
 stub = types.ModuleType("engine.combine")
 def build(record, facts, sources, before, now):
@@ -26,7 +26,7 @@ class Ad:
             with open(marker, "a", encoding="utf-8") as handle: handle.write("x\\n")
         time.sleep(nap)
         return {"seen": True}
-sync._adapters = lambda: [Ad()]
+sync_sources.adapters = lambda: [Ad()]
 while time.time() < start: time.sleep(0.005)
 res = sync.sync(project.find(repo), "worker")
 print("skipped" if isinstance(res, dict) and res.get("skipped") else "worked", flush=True)
@@ -140,8 +140,8 @@ class SyncTest(BoardTest):
         def fail(p, s, before): raise RuntimeError("boom")
         def hang(p, s, before): time.sleep(2); return {"late": True}
         adapters = [Adapter("fail", fail), Adapter("hang", hang), Adapter("ok", lambda p, s, b: {"n": 2})]
-        with CombineStub(), mock.patch.object(sync, "_adapters", return_value=adapters), \
-                mock.patch.object(sync, "ADAPTER_TIMEOUT", 0.4):
+        with CombineStub(), mock.patch.object(sync_sources, "adapters", return_value=adapters), \
+                mock.patch.object(sync_sources, "ADAPTER_TIMEOUT", 0.4):
             result = sync.sync(found, "tester", force=True)
         self.assertTrue(result["ok"], result)
         for name in ("fail", "hang"):
@@ -163,7 +163,7 @@ class SyncTest(BoardTest):
         gone = project.find(gone_repo)
         project.register(gone, "tester")
         shutil.rmtree(gone_repo)
-        with CombineStub(), mock.patch.object(sync, "_adapters", return_value=[]):
+        with CombineStub(), mock.patch.object(sync_sources, "adapters", return_value=[]):
             results = sync.sync_all()
         marked = project.read_json(os.path.join(gone.state_dir, "sync.json"), {})
         self.assertFalse(marked["ok"])

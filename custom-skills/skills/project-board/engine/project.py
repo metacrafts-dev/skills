@@ -1,11 +1,9 @@
 """Project discovery, registration and process helpers."""
-import datetime, fcntl, hashlib, json, os, re, subprocess, tempfile
+import datetime, fcntl, hashlib, json, os, re, shutil, subprocess, tempfile
 from dataclasses import dataclass
 
-from . import safe
+from . import dry, safe, toolname
 
-_TOOL_NAMES = ("claude", "codex", "opencode", "agy", "minimax-code", "cmd", "zcode", "cursor")
-_TOOL_PATTERNS = [(n, re.compile(r"(?<![a-z0-9_.])" + re.escape(n) + r"(?![a-z0-9_])")) for n in _TOOL_NAMES]
 _PROGRAMS = ("systemctl", "tailscale", "curl", "gh")
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 
@@ -16,6 +14,14 @@ class GitError(RuntimeError):
         self.returncode = returncode
         text = stderr.strip() if isinstance(stderr, str) else str(stderr)
         super().__init__(text or "git failed")
+
+
+class RunError(RuntimeError):
+    """A program that was started and failed: its exit code and the first line of its stderr, secrets hidden."""
+
+    def __init__(self, program, code, line):
+        self.program, self.code, self.line = program, code, line
+        super().__init__("%s: %s" % (program, line) if line else "%s failed with code %s" % (program, code))
 
 
 @dataclass
@@ -231,63 +237,58 @@ def register(project, by):
 
 
 def remove(pid):
+    """Forget a project: its registration and its state folder go; the branch in the repository stays.
+
+    Raises RuntimeError while a refresh holds the lock, so that nothing is deleted under a running refresh.
+    """
     if not isinstance(pid, str) or not _ID_RE.match(pid): return False
-    try: os.unlink(os.path.join(paths()["home"], "projects", pid + ".json")); return True
-    except OSError: return False
-
-
-def _read_proc(path, mode="r"):
+    home = paths()["home"]
+    state = os.path.join(home, "state", pid)
+    fd = None
+    try: fd = os.open(os.path.join(state, "lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError: fd = None
+    if fd is not None:
+        try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise RuntimeError("a refresh of this project is running; try again in a moment")
     try:
-        with open(path, mode) as handle: return handle.read()
-    except OSError: return None
+        os.unlink(os.path.join(home, "projects", pid + ".json"))
+        shutil.rmtree(state, ignore_errors=True)
+        return True
+    except OSError:
+        return False
+    finally:
+        if fd is not None: os.close(fd)
 
 
-def _tool_in_parents():
-    pid, seen = os.getppid(), set()
-    while pid and pid > 1 and pid not in seen:
-        seen.add(pid)
-        comm = _read_proc("/proc/%d/comm" % pid)
-        cmdline = _read_proc("/proc/%d/cmdline" % pid, "rb")
-        status = _read_proc("/proc/%d/status" % pid)
-        if comm is None or cmdline is None or status is None: break
-        comm = comm.strip().lower()
-        cmdline = cmdline.replace(b"\0", b" ").decode("utf-8", "replace").lower()
-        text = comm + " " + cmdline
-        for name, pattern in _TOOL_PATTERNS:
-            if comm == name or pattern.search(text): return name
-        match = re.search(r"^PPid:\s+(\d+)", status, re.MULTILINE)
-        pid = int(match.group(1)) if match else 0
-    return None
+def _tool_in_parents(): return toolname.in_parents()
 
 
 def tool(): return _tool_in_parents() or os.environ.get("PROJECT_BOARD_BY") or "terminal"
 
 
-def _dry_log(home, program, arguments):
-    with open(os.path.join(home, "dry.log"), "a", encoding="utf-8") as handle:
-        handle.write(" ".join([program] + arguments) + "\n")
+def _first_line(text):
+    """The first line that is not empty; a line that looks like a secret is not shown."""
+    for line in str(text or "").splitlines():
+        if line.strip():
+            return "[hidden: looks like a secret]" if safe.looks_secret(line) else line.strip()[:300]
+    return ""
 
 
-def _dry_answer(home, program):
-    answer = os.path.join(home, "dry", program + ".json")
-    try:
-        with open(answer, "r", encoding="utf-8") as handle: raw = handle.read()
-    except OSError: return ""
-    try: value = json.loads(raw)
-    except ValueError: return raw
-    if isinstance(value, str): return value
-    if isinstance(value, dict):
-        return next((value[k] for k in ("stdout", "out", "output", "result")
-                     if isinstance(value.get(k), str)), raw)
-    return raw
-
-
-def run(program, args, input=None, timeout=20):
+def run(program, args, input=None, timeout=20, check=True):
+    """Start one of the few programs the board uses. A failing program raises RunError unless check is False."""
     if program not in _PROGRAMS: raise ValueError("program not allowed: %s" % program)
     arguments = [str(arg) for arg in args]
     if os.environ.get("PROJECT_BOARD_DRY") == "1":
-        home = _ensure_home()
-        _dry_log(home, program, arguments)
-        return _dry_answer(home, program)
-    result = subprocess.run([program] + arguments, **_kwargs(timeout, input))
+        text, code, stderr = dry.answer(_ensure_home(), program, arguments)
+        if check and code: raise RunError(program, code, _first_line(stderr))
+        return text
+    try:
+        result = subprocess.run([program] + arguments, **_kwargs(timeout, input))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if check: raise RunError(program, None, _first_line(str(exc)))
+        return ""
+    if check and result.returncode != 0:
+        raise RunError(program, result.returncode, _first_line(result.stderr))
     return result.stdout or ""

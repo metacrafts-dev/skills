@@ -19,7 +19,7 @@ Missing knowledge is `null` and must be shown as missing, never as fine.
 | lists.js | `lists` | `[{name, total, done, next, url}]` checklists and "only on paper" lists |
 | tests.js | `tests` | `[{name, at, ok:true\|false\|null, commit, part}]` newest first, at most 10 |
 | notes.js | `notes` | `[{kind:"note"\|"task", text, at, done}]` |
-| docs.js | `docs` | `[{id, title, purpose:"runbook"\|"plan"\|"decision"\|"architecture"\|"research"\|"guide", line, path, ref, updated, risky:true\|false}]` |
+| docs.js | `docs` | `[{id, title, purpose:"runbook"\|"plan"\|"decision"\|"architecture"\|"research"\|"guide", line, path, ref, updated, risky:true\|false, url}]`; `url` is the file on GitHub, or `documents.html#<id>` without GitHub |
 | docs/<id>.js | `doc[id]` | `window.BOARD.doc = window.BOARD.doc \|\| {}; window.BOARD.doc["<id>"] = "<markdown source>";` loaded only when opened |
 
 Part `state`: idea, researched, planned, approved, building, in review, tested, merged, completed, released.

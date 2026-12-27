@@ -243,8 +243,8 @@ def _exchange(store):
         if other and is_ancestor(store, local, other):
             store._update_ref(ref, other, local)
             return "same"
-        if other and not merge_commit(store, name, local, other):
-            continue
+        if other and not is_ancestor(store, other, local) and not merge_commit(store, name, local, other):
+            continue  # the remote is behind us: nothing to merge, only to push
         blocked = push_blocked(store)
         if blocked:
             return "local only: " + blocked

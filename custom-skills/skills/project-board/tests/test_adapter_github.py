@@ -141,14 +141,8 @@ class GithubAdapterTest(BoardTest):
 
     def test_second_query_for_part_tickets(self):
         repo, found = self._setup()
-        tree = self.worktree(repo, "board")
-        os.makedirs(os.path.join(tree, "parts"))
-        with open(os.path.join(tree, "board.json"), "w", encoding="utf-8") as handle:
-            json.dump({"projectBoard": 1, "mainRef": "main"}, handle)
-        with open(os.path.join(tree, "parts", "p1.json"), "w", encoding="utf-8") as handle:
-            json.dump({"id": "p1", "name": "Part", "tickets": [7, "#8"], "steps": [{"name": "s", "ticket": 9}]}, handle)
-        self._git(tree, "add", "board.json", "parts/p1.json")
-        self._git(tree, "commit", "-q", "-m", "board")
+        # the refresh hands the record's parts over as settings; the adapter reads no branch for them
+        settings = {"parts": [{"id": "p1", "name": "Part", "tickets": [7, "#8"], "steps": [{"name": "s", "ticket": 9}]}]}
         first = _payload(open_issues=[_issue(1)])
         second = {"data": {"repository": {
             "i7": _issue(7, state="CLOSED", stateReason="COMPLETED", closedAt=_ago(45)),
@@ -156,7 +150,7 @@ class GithubAdapterTest(BoardTest):
             "i9": None}}}
         calls, patch = self._sequence([first, second])
         with patch:
-            facts = gh.collect(found, {}, None)
+            facts = gh.collect(found, settings, None)
         self.assertEqual(len(calls), 2)
         self.assertIn(7, {row["number"] for row in facts["issues"]})
         prs = {row["number"]: row for row in facts["prs"]}

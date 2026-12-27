@@ -1,6 +1,6 @@
 """Command line of the project board."""
-import inspect, json, os, re, sys
-from . import cli_check, items, project as project_mod
+import inspect, json, os, sys
+from . import cli_check, cli_ops, project as project_mod
 OUTSIDE = "This folder is in no git repository."
 NO_BOARD = "This project has no board yet. Run: board setup"
 class Stop(Exception):
@@ -31,107 +31,6 @@ def _form(name):
     with open(os.path.join(root, "forms", name), "r", encoding="utf-8") as handle: return handle.read()
 def _help():
     text = _form("note.md"); sys.stdout.write(text if text.endswith("\n") else text + "\n"); return 0
-def _snapshot(store, prefix): return cli_check.snapshot(store, prefix)
-def _taken(store, prefix): return {p[len(prefix):-5] for p in _snapshot(store, prefix) if isinstance(p, str) and p.startswith(prefix) and p.endswith(".json")}
-def _terms(store):
-    return {v["word"].strip(): (v.get("meaning") if isinstance(v.get("meaning"), str) else "") for v in _snapshot(store, "terms/").values() if isinstance(v, dict) and isinstance(v.get("word"), str) and v["word"].strip()}
-def _unique(store, prefix, text): return items.unique_id(items.make_id(text, "item"), _taken(store, prefix))
-def _plan(project, value):
-    if not isinstance(value, str): return value
-    text = value.strip()
-    if not text: return None
-    if re.match(r"^.+:.+@[0-9a-fA-F]{4,40}$", text): return text
-    if ":" not in text: return text
-    ref, path = text.split(":", 1); sha = project_mod.git(project, "rev-parse", "%s:%s" % (ref, path), check=False)
-    return "%s:%s@%s" % (ref, path, sha[:8]) if re.match(r"^[0-9a-f]{7,40}$", sha) else text
-def _about_keys(value):
-    keys = set()
-    for entry in value if isinstance(value, list) else []:
-        if isinstance(entry, dict):
-            label, url = str(entry.get("label") or entry.get("id") or ""), str(entry.get("url") or "")
-            if label or url: keys.add((label.casefold(), url.casefold()))
-            if label: keys.add(label.casefold())
-        elif isinstance(entry, str) and entry.strip(): keys.add(entry.strip().casefold())
-    return keys
-def _peers(store, item):
-    if not (mine := _about_keys(item.get("about"))): return []
-    found = [v for v in _snapshot(store, "decisions/").values() if isinstance(v, dict) and v.get("id") != item.get("id") and v.get("state") == "waiting" and mine & _about_keys(v.get("about"))]
-    return sorted(found, key=lambda row: str(row.get("asked") or ""))[:2]
-def _short(text, limit=280):
-    flat = " ".join(str(text if text is not None else "").split()); return flat if len(flat) <= limit else flat[:limit - 3].rstrip() + "..."
-def _suggest(word):
-    word = str(word); return "options:" if word.startswith("option ") else (word if word in ("ask", "explain", "options", "pick", "because", "steps", "undo") else "terms.%s" % word)
-def _need(store, read, item_id, kinds):
-    found = cli_check.locate(read, item_id, kinds); _require(bool(found), cli_check.unknown_message(store, item_id, kinds), 1); return found
-def _compute(project, store, op, args, by, read):
-    now = args.get("now") or project_mod.now()
-    if op == "ask":
-        raw = dict(args.get("raw") or {})
-        if not raw.get("id"): raw["id"] = _unique(store, "decisions/", raw.get("ask") or "")
-        existing = read("decisions/%s.json" % raw["id"]) if isinstance(raw.get("id"), str) else None
-        if isinstance(existing, dict) and existing.get("state") != "waiting" and not (isinstance(raw.get("again"), str) and raw.get("again").strip()):
-            answer = existing.get("answer") if isinstance(existing.get("answer"), dict) else {}
-            raise Stop("you already have an answer: %s, %s" % (answer.get("words", ""), str(answer.get("at") or "")[:10]), 1)
-        item, miss = items.ask(raw, _terms(store), now, by)
-        lines = ["Saved: %s. The owner sees it in a moment." % item["id"]]
-        if miss: lines.append(_short("Not fully explained yet: %s. Add with: board set %s %s=..." % (", ".join(str(x) for x in miss), item["id"], _suggest(miss[0]))))
-        if (peers := _peers(store, item)): lines.append(_short("Also open: " + "; ".join("%s: %s" % (p["id"], _short(str(p.get("ask") or ""), 60)) for p in peers[:2])))
-        return {"decisions/%s.json" % item["id"]: item}, lines[:3]
-    if op == "part":
-        raw = dict(args.get("raw") or {})
-        if not raw.get("id"): raw["id"] = _unique(store, "parts/", raw.get("name") or raw.get("goal") or "")
-        if "plan" in raw: raw["plan"] = _plan(project, raw.get("plan"))
-        old = read("parts/%s.json" % raw["id"]) if isinstance(raw.get("id"), str) else None
-        item = items.part(raw, now, by)
-        if isinstance(old, dict) and isinstance(old.get("steps"), list):
-            dones = {str(s.get("name")): s.get("done") for s in old["steps"] if isinstance(s, dict) and s.get("done")}
-            for step in item["steps"]:
-                if not step.get("done") and str(step.get("name")) in dones: step["done"] = dones[str(step.get("name"))]
-        return {"parts/%s.json" % item["id"]: item}, ["Saved: %s." % item["id"]]
-    if op == "answer":
-        item_id = args["id"]; kind, path, item = _need(store, read, item_id, ("decision",))
-        return {path: items.answer(item, args.get("option"), args.get("words"), args.get("home"), now, by)}, ["Saved: %s answered." % item_id]
-    if op == "set":
-        item_id = args["id"]; fields = args.get("fields") or []; names = ", ".join(str(f) for f, _ in fields)
-        if item_id == "board":
-            item = read("board.json"); item = dict(item) if isinstance(item, dict) else {"projectBoard": 1}
-            for field, value in fields:
-                if field in ("id", "projectBoard"): raise Stop("Field %s cannot be changed." % field, 1)
-                items.check_text(field); items.check_text(value); item[field] = value
-            return {"board.json": item}, ["Saved: board %s." % names]
-        kind, path, item = _need(store, read, item_id, ("decision", "part", "note")); new = item; known = _terms(store)
-        for field, value in fields:
-            if kind == "part" and field == "plan": value = _plan(project, value)
-            new = items.set_field(new, field, value, known_terms=known)
-        if kind == "part": new["at"] = now; new["by"] = by
-        return {path: new}, ["Saved: %s %s." % (item_id, names)]
-    if op == "note":
-        raw = {"text": args.get("text"), "kind": args.get("kind", "note")}; raw["id"] = _unique(store, "notes/", raw["text"] or "")
-        item = items.note(raw, now, by)
-        return {"notes/%s.json" % item["id"]: item}, ["Saved: %s %s." % (item["kind"], item["id"])]
-    if op == "bug":
-        item_id = args["id"]; kind, path, item = _need(store, read, item_id, ("part",)); what = args.get("what")
-        if not isinstance(what, str) or not what.strip(): raise Stop("The bug text is empty.", 1)
-        bug = {"what": what.strip(), "since": now}
-        if args.get("ticket") not in (None, ""): bug["ticket"] = args["ticket"]
-        new = items.set_field(item, "bug", bug, known_terms=None); new["at"] = now; new["by"] = by
-        return {path: new}, ["Saved: %s has a bug." % item_id]
-    if op == "fix":
-        item_id = args["id"]; kind, path, item = _need(store, read, item_id, ("part",))
-        new = items.set_field(item, "bug", None, known_terms=None); new["at"] = now; new["by"] = by
-        return {path: new}, ["Saved: %s fixed." % item_id]
-    if op == "done":
-        item_id = args["id"]; step = args.get("step")
-        if step is None:
-            found = cli_check.locate(read, item_id, ("decision",))
-            if not found:
-                if cli_check.locate(read, item_id, ("part",)): raise Stop("Use: board done <part> <step>", 2)
-                raise Stop(cli_check.unknown_message(store, item_id, ("decision", "part")), 1)
-            kind, path, item = found
-            return {path: items.done(item, None, now, by)}, ["Saved: %s done." % item_id]
-        kind, path, item = _need(store, read, item_id, ("part",))
-        return {path: items.done(item, step, now, by)}, ["Saved: %s step done." % item_id]
-    raise Stop("Unknown operation: %s." % op, 2)
 def _writable(store):
     try: return bool(store.writable())
     except Exception: return True
@@ -140,14 +39,17 @@ def _wake(project):
     except Exception: pass
 def _message(op, args): return ("%s %s" % (op, args.get("id") or (args.get("raw") or {}).get("id") or "")).strip()
 def _perform(project, store, op, args, by):
+    """A save from a command: into the record when git may be written, else into the inbox."""
     args = dict(args); args.setdefault("now", project_mod.now())
     if not _writable(store):
-        changes, lines = _compute(project, store, op, args, by, store.read)
+        _changes, lines = cli_ops.compute(project, store, op, args, by, store.read)
         from . import inbox; inbox.put(project.id, project.repo, op, args, by); return lines
-    lines = store.change(lambda read: _compute(project, store, op, args, by, read), _message(op, args))
+    lines = store.change(lambda read: cli_ops.compute(project, store, op, args, by, read), _message(op, args))
     _wake(project); return lines
 def apply(project, op, args, by):
+    """File one request that came through the inbox; this is what sync calls for every entry."""
     args = dict(args or {}); args.setdefault("now", project_mod.now())
+    args["refiled"] = True  # the request may already be in the record: a refresh that died before it could say so
     if op == "ok":
         ids = args.get("ids") or ([args.get("id")] if args.get("id") else [])
         if not isinstance(ids, list): ids = list(ids)
@@ -155,7 +57,7 @@ def apply(project, op, args, by):
         return ["Saved: %s checked." % args["id"]] if args.get("id") else ["Saved: check stamps."]
     from . import store as store_mod
     store = store_mod.Store(project)
-    return store.change(lambda read: _compute(project, store, op, args, by, read), _message(op, args))
+    return store.change(lambda read: cli_ops.compute(project, store, op, args, by, read), _message(op, args))
 def _saved(project, store, op, args, by): _emit_lines(_perform(project, store, op, args, by)); return 0
 def _context(require_board=True):
     project = project_mod.find(os.getcwd())
@@ -228,7 +130,7 @@ def _cmd_check(rest):
 def _cmd_show(rest):
     _require(len(rest) <= 1, "Usage: board show [<id>]"); project, store = _context()
     if not rest:
-        decisions = [v for v in _snapshot(store, "decisions/").values() if isinstance(v, dict)]; parts = [v for v in _snapshot(store, "parts/").values() if isinstance(v, dict)]
+        decisions = [v for v in cli_ops.snapshot(store, "decisions/").values() if isinstance(v, dict)]; parts = [v for v in cli_ops.snapshot(store, "parts/").values() if isinstance(v, dict)]
         print("Questions: %d waiting, %d answered." % (len([d for d in decisions if d.get("state") == "waiting"]), len([d for d in decisions if d.get("state") == "answered"])))
         print("Parts: %d." % len(parts)); return 0
     item_id = rest[0]
@@ -270,18 +172,22 @@ def _cmd_share(rest):
     except Exception as exc: raise Stop("Refused: %s" % exc, 1)
     _emit_lines(lines if isinstance(lines, list) else ([str(lines)] if lines is not None else [])); return 0
 def _cmd_remove(rest):
+    """Closing a project: the registration and the state folder go, the branch in the repository stays."""
     _require(len(rest) <= 1, "Usage: board remove [<id>]")
-    if rest: item_id = rest[0]; _require(project_mod.remove(item_id), "Not registered: %s." % item_id, 1)
-    else: project = project_mod.find(os.getcwd()); _require(bool(project), OUTSIDE, 1); item_id = project.id; project_mod.remove(item_id)
-    print("Removed: %s." % item_id); return 0
+    if rest: item_id = rest[0]
+    else: project = project_mod.find(os.getcwd()); _require(bool(project), OUTSIDE, 1); item_id = project.id
+    _require(project_mod.remove(item_id), "Not registered: %s." % item_id, 1)
+    print("Removed: %s. Its state folder is gone; the board branch stays in the repository." % item_id); return 0
 def _cmd_where(rest):
+    """The address when the page is shared, and always the file to open."""
     _require(not rest, "Usage: board where"); project, store = _context(); address = None
     for path in (os.path.join(project.state_dir, "share.json"), os.path.join(project.home, "share.json")):
         data = project_mod.read_json(path, None)
         if isinstance(data, dict):
             value = data.get("url") or data.get("address") or data.get("site")
             if isinstance(value, str) and value.strip(): address = value.strip(); break
-    print(address or ("file://" + os.path.join(project.site_dir, "index.html"))); return 0
+    if address: print(address)
+    print("file://" + os.path.join(project.site_dir, "index.html")); return 0
 def _dispatch(args):
     if not args or args[0] in ("help", "-h", "--help"): return _help()
     cmd, rest = args[0], args[1:]
@@ -292,6 +198,7 @@ def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     try: return _dispatch(args)
     except Stop as exc: _emit(exc.msg); return exc.code
+    except cli_ops.UsageError as exc: _emit(str(exc)); return 2
     except ValueError as exc: _emit(str(exc)); return 1
     except (OSError, RuntimeError) as exc: _emit("Refused: %s" % exc); return 1
 if __name__ == "__main__": sys.exit(main())

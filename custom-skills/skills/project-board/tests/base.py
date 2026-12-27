@@ -1,9 +1,11 @@
 """Shared test fixture: throwaway git repositories and isolated paths."""
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
+import time
 import unittest
 
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,7 +48,40 @@ class BoardTest(unittest.TestCase):
         self._repos = 0
         self._worktrees = 0
 
+    def _kill_strays(self):
+        """End every other process that still lives in this test's folder: a refresh started in the background,
+        the children of a sync that was killed. They would write into a folder that is about to go."""
+        root = os.path.realpath(self.root)
+        me = os.getpid()
+        for _round in range(3):
+            killed = False
+            try:
+                names = os.listdir("/proc")
+            except OSError:
+                return
+            for name in names:
+                if not name.isdigit() or int(name) == me:
+                    continue
+                pid = int(name)
+                try:
+                    cwd = os.readlink("/proc/%d/cwd" % pid)
+                    with open("/proc/%d/cmdline" % pid, "rb") as handle:
+                        cmd = os.fsdecode(handle.read())
+                except OSError:
+                    continue
+                cwd = os.path.realpath(cwd[:-10] if cwd.endswith(" (deleted)") else cwd)
+                if cwd == root or cwd.startswith(root + os.sep) or root in cmd:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                        killed = True
+                    except OSError:
+                        pass
+            if not killed:
+                return
+            time.sleep(0.05)
+
     def tearDown(self):
+        self._kill_strays()
         os.environ.clear()
         os.environ.update(self._saved_env)
         if os.path.exists(self.root):

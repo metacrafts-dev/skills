@@ -47,20 +47,27 @@ def unknown_message(store, item_id, kinds=None):
     tail = (" Near: %s." % ", ".join(found)) if found else ""
     return "Unknown id: %s.%s" % (item_id, tail)
 def load_checks(project):
+    """checks.json in its one shape: {"<id>": {"at", "by"}, "*": {"at", "by"}}; anything else is not a stamp."""
     data = project_mod.read_json(os.path.join(project.state_dir, "checks.json"), {})
     if not isinstance(data, dict):
-        data = {}
-    for key in ("items", "checks"):
-        if isinstance(data.get(key), dict):
-            merged = dict(data); merged.update(data[key]); data = merged
-    return data
+        return {}
+    return {key: value for key, value in data.items()
+            if isinstance(key, str) and isinstance(value, dict) and isinstance(value.get("at"), str)}
 def stamp(project, ids, now, by):
+    """I looked: these ids are still right. "*" stands for everything a whole check found right."""
     data = load_checks(project)
     for item_id in ids or []:
         if isinstance(item_id, str) and item_id:
             data[item_id] = {"at": now, "by": by}
-    data["_checked"] = now
     project_mod.write_json(os.path.join(project.state_dir, "checks.json"), data)
+def _stamp_at(checks, item_id):
+    """The newest time this id was confirmed, as written: its own stamp or the stamp of a whole check."""
+    times = [checks[key].get("at") for key in (item_id, "*") if isinstance(checks.get(key), dict)]
+    times = [text for text in times if _parse(text)]
+    return max(times, key=_parse) if times else None
+def _newest(*texts):
+    times = [text for text in texts if _parse(text)]
+    return max(times, key=_parse) if times else None
 def _parse(text):
     if not isinstance(text, str):
         return None
@@ -154,47 +161,20 @@ def _branch_times(sources):
             if isinstance(tree, dict):
                 put(tree.get("branch"), tree.get("movedAt") or tree.get("at"))
     return found
-def _moved_parts(parts, sources, sync_data):
+def _moved_parts(parts, sources, checks):
+    """Parts whose branch or worktree moved after the part was last written or last confirmed."""
     branch_times = _branch_times(sources)
-    moved = []
-    seen = set()
-    moved_ids = set()
-    since = None
-    if isinstance(sync_data, dict):
-        behind = sync_data.get("recordBehind")
-        if isinstance(behind, dict):
-            since = behind.get("since")
-        elif isinstance(behind, str):
-            since = behind
-        raw_moved = sync_data.get("movedParts") or sync_data.get("moved")
-        if isinstance(raw_moved, list):
-            for entry in raw_moved:
-                if isinstance(entry, dict):
-                    moved_ids.add(str(entry.get("part") or entry.get("id") or ""))
-                elif isinstance(entry, str):
-                    moved_ids.add(entry)
-    since_dt = _parse(since)
-    def add(part):
-        pid = part.get("id")
-        if pid and pid not in seen:
-            seen.add(pid)
-            moved.append(part)
+    moved, seen = [], set()
     for part in parts:
         pid = part.get("id")
-        if not pid:
+        if not pid or pid in seen:
             continue
-        at_dt = _parse(part.get("at"))
-        if pid in moved_ids:
-            add(part)
-            continue
-        if since_dt and (at_dt is None or at_dt < since_dt):
-            add(part)
-            continue
+        since = _parse(_newest(part.get("at"), _stamp_at(checks, pid)))
         for name in part.get("branches") or []:
-            text = branch_times.get(str(name))
-            moment = _parse(text)
-            if moment and (at_dt is None or moment > at_dt):
-                add(part)
+            moment = _parse(branch_times.get(str(name)))
+            if moment and (since is None or moment > since):
+                moved.append(part)
+                seen.add(pid)
                 break
     return moved
 def run(project, store, now=None, by=None):
@@ -204,9 +184,13 @@ def run(project, store, now=None, by=None):
     lines = []
     lines.extend(_timer_lines())
     sync_data, sources = _state_facts(project)
+    if isinstance(sync_data, dict) and sync_data.get("ok") is False and sync_data.get("note"):
+        lines.append(_cut("The last refresh failed: %s" % sync_data.get("note")))
     newest = _newest_fact_time(sync_data, sources)
-    if newest is None or (_age_minutes(newest, now_dt) or 0) > 10:
-        lines.append("Facts are older than 10 minutes.")
+    if newest is None:
+        lines.append("The refresh has not run yet.")
+    elif (_age_minutes(newest, now_dt) or 0) > 10:
+        lines.append("The refresh stopped: the facts are older than 10 minutes.")
     decisions = [v for v in snapshot(store, "decisions/").values() if isinstance(v, dict) and v.get("id")]
     parts = [v for v in snapshot(store, "parts/").values() if isinstance(v, dict) and v.get("id")]
     board = store.read("board.json")
@@ -228,10 +212,7 @@ def run(project, store, now=None, by=None):
     for row in waiting:
         if row["id"] in listed:
             continue
-        entry = checks.get(row["id"])
-        last = entry.get("at") if isinstance(entry, dict) else entry
-        last = last or row.get("asked")
-        age = _age_minutes(last, now_dt)
+        age = _age_minutes(_newest(_stamp_at(checks, row["id"]), row.get("asked")), now_dt)
         if age is not None and age > hours * 60:
             shown = int(hours) if hours == int(hours) else ("%g" % hours)
             lines.append(_cut("Question %s is not confirmed for %s hours. Run: board ok %s"
@@ -243,25 +224,24 @@ def run(project, store, now=None, by=None):
         suffix = (" (%s)" % _cut(answer.get("words"), 50)) if answer.get("words") else ""
         lines.append(_cut("Answer %s is not carried out%s. Run: board done %s"
                           % (row["id"], suffix, row["id"])))
-    for part in _moved_parts(parts, sources, sync_data):
+    for part in _moved_parts(parts, sources, checks):
         lines.append(_cut("Part %s (%s) has newer facts. Check it, then: board ok %s"
                           % (part["id"], part.get("name") or part["id"], part["id"])))
     if len(lines) > 10:
         lines = lines[:9] + ["... and %d more." % (len(lines) - 9)]
     if not lines:
         lines = ["Nothing is due."]
-        ids = [d["id"] for d in waiting] + [p["id"] for p in parts]
         writable = True
         try:
             writable = bool(store.writable())
         except Exception:
             pass
         if writable:
-            stamp(project, ids, now, by)
+            stamp(project, ["*"], now, by)
         else:
             try:
                 from . import inbox
-                inbox.put(project.id, project.repo, "ok", {"ids": ids, "now": now}, by)
+                inbox.put(project.id, project.repo, "ok", {"id": "*", "now": now}, by)
             except Exception:
-                stamp(project, ids, now, by)
+                stamp(project, ["*"], now, by)
     return lines

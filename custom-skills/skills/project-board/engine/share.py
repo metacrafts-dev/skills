@@ -61,7 +61,7 @@ def share(port=8088, off=False):
         return ["stopped sharing on port %d" % started]
     if not isinstance(port, int) or not (1 <= port <= 65535):
         raise ValueError("the port must be 1-65535")
-    if old.get("port") == port and old.get("path") == _site():
+    if old.get("port") == port:
         return ["Shared at %s" % (old.get("url") or _address("", port))]
     if _busy(port):
         raise RuntimeError("port %d is already in use" % port)
@@ -72,5 +72,5 @@ def share(port=8088, off=False):
     except Exception as exc:
         raise RuntimeError("tailscale failed: %s" % exc)
     url = _address(out, port)
-    project.write_json(path, {"port": port, "path": _site(), "url": url, "at": project.now()})
+    project.write_json(path, {"url": url, "port": port})
     return ["Shared at %s" % url]

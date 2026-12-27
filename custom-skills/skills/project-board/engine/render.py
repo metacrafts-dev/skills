@@ -1,10 +1,9 @@
 """Write the data files, document bodies, day copies and static pages of one project."""
-import copy, datetime, hashlib, json, os, re, shutil, tempfile
-from . import VERSION, project as P, safe
+import copy, datetime, json, os, re, shutil
+from . import VERSION, project as P, safe, vtuple
+from .render_docs import doc_text, runbook as _docs, sweep as _sweep, write as _write_docs, write_text as _write_text
 HIDDEN = "[hidden: looks like a secret]"
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-ID = re.compile(r"^[A-Za-z0-9_-]+$")
-MERMAID = re.compile(r"(?:`{3,}|~{3,})\s*mermaid\b", re.I)
 ARRAYS = ("waiting", "guesses", "carrying", "decided", "lanes", "parts", "now", "risks", "lists", "tests", "notes", "docs")
 
 def _js_value(value):
@@ -29,35 +28,9 @@ def _clean(value, hits):
         return out
     return value
 
-def _write_text(path, text):
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            if handle.read() == text:
-                return False
-    except OSError:
-        pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    return True
-
 def _data_text(assignments):
     return "\n".join(["window.BOARD = window.BOARD || {};"] +
                       ["window.BOARD.%s = %s;" % (k, _js_value(v)) for k, v in assignments]) + "\n"
-
-def _doc_text(doc_id, body):
-    return ("window.BOARD = window.BOARD || {};\nwindow.BOARD.doc = window.BOARD.doc || {};\n"
-            "window.BOARD.doc[%s] = %s;\n" % (_js_value(doc_id), _js_value(body)))
 
 def _files(data):
     out = {key + ".js": _data_text([(key, data[key])]) for key in
@@ -93,15 +66,18 @@ def _copy_tree(source, target):
             shutil.copyfile(os.path.join(root, name), os.path.join(dest, name))
 
 def _sync_pages(found):
+    """Copy the pages when they are missing or were copied by an older version; the pages of a newer version stay."""
     root, home = _skill_root(), P.paths()["home"]
     page_dir, site = os.path.join(root, "page"), os.path.join(home, "site")
     info_path = os.path.join(home, "engine.json")
     info = P.read_json(info_path, None)
     info = info if isinstance(info, dict) else {}
+    if vtuple(info.get("version")) > vtuple(VERSION):
+        return  # a newer engine owns the pages: an older one copies nothing over them and does not lower the version
     needed = [os.path.join(site, "index.html"), os.path.join(site, "app", "list.js"), os.path.join(site, "fonts", "OFL.txt"),
               os.path.join(found.site_dir, "index.html"), os.path.join(found.site_dir, "app", "core.js"),
               os.path.join(found.site_dir, "fonts", "OFL.txt")]
-    if info.get("version") == VERSION and all(os.path.isfile(path) for path in needed):
+    if vtuple(info.get("version")) >= vtuple(VERSION) and all(os.path.isfile(path) for path in needed):
         return
     for name in sorted(os.listdir(page_dir)):
         path = os.path.join(page_dir, name)
@@ -167,99 +143,6 @@ def _add_risk(page, what, why, label=None):
     if entry not in risks:
         risks.append(entry)
 
-def _docs(page, facts):
-    entries = list(page.get("docs")) if isinstance(page.get("docs"), list) else []
-    runbook = facts.get("runbook") if isinstance(facts, dict) else None
-    markdown = runbook.get("markdown") if isinstance(runbook, dict) and isinstance(runbook.get("markdown"), str) else None
-    if not (markdown and markdown.strip()):
-        return entries, None
-    title = next((line[2:].strip() for line in markdown.splitlines() if line.startswith("# ")), "Build, run, serve and test")
-    line = next((text.strip() for text in markdown.splitlines() if text.strip() and not text.startswith(("#", "```", "~~~"))), "")
-    fresh = {"id": "how-to-run", "title": title, "purpose": "runbook", "line": line[:180], "path": None, "ref": None, "updated": None, "risky": False}
-    for index, doc in enumerate(entries):
-        if isinstance(doc, dict) and doc.get("purpose") == "runbook" and not doc.get("path") and not doc.get("ref"):
-            fresh.update({key: doc.get(key) for key in ("title", "line", "updated", "risky") if doc.get(key) is not None})
-            fresh["id"] = "how-to-run"
-            entries[index] = fresh
-            return entries, markdown
-    return entries + [fresh], markdown
-
-def _doc_sources(facts):
-    by_id, by_path = {}, {}
-    docs = facts.get("docs") if isinstance(facts, dict) else None
-    rows = docs.get("docs") if isinstance(docs, dict) and isinstance(docs.get("docs"), list) else []
-    for row in rows:
-        if isinstance(row, dict):
-            if row.get("id"):
-                by_id[str(row["id"])] = row
-            if row.get("ref") or row.get("path"):
-                by_path[(str(row.get("ref") or ""), str(row.get("path") or ""))] = row
-    return by_id, by_path
-
-def _write_docs(found, page, facts, markdown, site):
-    by_id, by_path = _doc_sources(facts)
-    entries = [d for d in page.get("docs", []) if isinstance(d, dict) and isinstance(d.get("id"), str) and ID.match(d["id"])]
-    state_path = os.path.join(found.state_dir, "docs.json")
-    old = P.read_json(state_path, {})
-    old = old if isinstance(old, dict) else {}
-    fresh, pending, needed = dict(old), [], []
-    target_dir = os.path.join(site, "data", "docs")
-    for doc in entries:
-        doc_id = doc["id"]
-        if doc_id == "how-to-run" and markdown is not None:
-            digest = "generated:" + hashlib.sha256(markdown.encode("utf-8")).hexdigest()
-            if old.get(doc_id) != digest or not os.path.isfile(os.path.join(target_dir, doc_id + ".js")):
-                pending.append((doc_id, digest, markdown))
-            continue
-        source = by_id.get(doc_id) or by_path.get((str(doc.get("ref") or ""), str(doc.get("path") or ""))) or {}
-        blob = source.get("blob") or doc.get("blob")
-        if not isinstance(blob, str) or not blob:
-            continue
-        if old.get(doc_id) == blob and os.path.isfile(os.path.join(target_dir, doc_id + ".js")):
-            continue
-        if blob not in needed:
-            needed.append(blob)
-        pending.append((doc_id, blob, None))
-    blobs = {}
-    if needed:
-        try:
-            from . import mdtext
-            blobs = mdtext.read_blobs(found, needed)
-        except Exception:
-            blobs = {}
-    needs_mermaid = False
-    for doc_id, marker, direct in pending:
-        body = direct
-        if body is None:
-            data = blobs.get(marker)
-            if data is None:
-                continue
-            try:
-                body = data.decode("utf-8")
-            except UnicodeDecodeError:
-                continue
-        if MERMAID.search(body):
-            needs_mermaid = True
-        path = os.path.join(target_dir, doc_id + ".js")
-        if safe.looks_secret(body):
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-            fresh.pop(doc_id, None)
-            _add_risk(page, "A document is hidden", "it looks like a secret", doc_id)
-            continue
-        _write_text(path, _doc_text(doc_id, body))
-        fresh[doc_id] = marker
-    if needs_mermaid:
-        try:
-            from . import fetchlib
-            fetchlib.mermaid(found)
-        except Exception:
-            pass
-    if fresh != old:
-        P.write_json(state_path, fresh)
-
 def write(found, page, record, facts):
     """Write everything under site/<slug>/ for one refresh."""
     raw = copy.deepcopy(page if isinstance(page, dict) else {})
@@ -284,7 +167,8 @@ def write(found, page, record, facts):
     data["meta"] = meta
     data["changes"] = page.get("changes") if isinstance(page.get("changes"), list) else []
     data["smaller"] = page.get("smaller") if isinstance(page.get("smaller"), dict) else {"count": 0, "since": None, "text": None}
-    _write_docs(found, page, facts, markdown, site)
+    for what, why, label in _write_docs(found, page, facts, markdown, site):
+        _add_risk(page, what, why, label)
     data["risks"] = page.get("risks") if isinstance(page.get("risks"), list) else []
     for name, text in _files(data).items():
         _write_text(os.path.join(site, "data", name), text)
@@ -293,6 +177,7 @@ def write(found, page, record, facts):
     day_data["meta"] = day_meta
     for name, text in _files(day_data).items():
         _write_text(os.path.join(site, "days", today, "data", name), text)
+    _sweep(site)
     home = os.path.join(P.paths()["home"], "site")
     rows = _project_list(found, meta, len(data["waiting"]) if isinstance(data["waiting"], list) else 0, home)
     _write_text(os.path.join(home, "projects.js"), "window.BOARD_PROJECTS = %s;\n" % _js_value(rows))

@@ -183,21 +183,40 @@ class CliTest(BoardTest):
         code, out = self.run_cli(["done", "pick-store"]); self.assertEqual(code, 0); self.assertLess(len(out), 300); self.assertEqual(self.record("decisions/pick-store.json")["state"], "done")
         code, out = self.run_cli(["done", "pick-store"]); self.assertEqual(code, 1)
         code, out = self.run_cli(["check"]); self.assertEqual((code, out), (0, "Nothing is due."))
-        checks = project_mod.read_json(os.path.join(state, "checks.json"), {}); self.assertIn("_checked", checks)
+        checks = project_mod.read_json(os.path.join(state, "checks.json"), {}); self.assertEqual(sorted(checks), ["*"]); self.assertEqual(sorted(checks["*"]), ["at", "by"])
         code, out = self.run_cli(["ok", "pick-store"]); self.assertEqual(code, 0); self.assertIn("checked", out)
         code, out = self.run_cli(["ok", "pick-missing"]); self.assertEqual(code, 1); self.assertIn("pick-store", out)
         TIMER_STATE["active"] = False; STORE_DATA[self.project.id]["files"]["board.json"]["limits"] = {"questionHours": 1}
+        os.unlink(os.path.join(state, "checks.json"))
         old = decision(id="old-question", ask="Is FOO ready?", explain="short"); old.pop("options")
         code, _ = self.run_cli(["ask", "-"], stdin=io.StringIO(json.dumps(old))); self.assertEqual(code, 0)
         item = STORE_DATA[self.project.id]["files"]["decisions/old-question.json"]; item["asked"] = "2020-01-01T00:00:00+00:00"; item["missing"] = []
         project_mod.write_json(os.path.join(state, "sync.json"), {"at": "2020-01-01T00:00:00+00:00"})
         project_mod.write_json(os.path.join(state, "sources", "git.json"), {"at": "2020-01-01T00:00:00+00:00", "facts": {"branches": []}})
         code, out = self.run_cli(["check"]); self.assertEqual(code, 0); self.assertIn("The timer is stopped.", out)
-        self.assertIn("Facts are older than 10 minutes.", out); self.assertIn("not confirmed for 1 hours", out); self.assertLessEqual(len(out.splitlines()), 10)
+        self.assertIn("The refresh stopped: the facts are older than 10 minutes.", out); self.assertIn("not confirmed for 1 hours", out); self.assertLessEqual(len(out.splitlines()), 10)
         for index in range(12):
             item = decision(id="q-%d" % index, ask="Question %d?" % index, explain="short"); item["missing"] = ["explain"]; item["state"] = "waiting"; item["asked"] = "2026-01-01T00:00:00+00:00"
             STORE_DATA[self.project.id]["files"]["decisions/q-%d.json" % index] = item
         code, out = self.run_cli(["check"]); self.assertLessEqual(len(out.splitlines()), 10); self.assertTrue(out.splitlines()[-1].endswith("more."))
+    def test_board_settings_are_checked_and_plans_must_exist(self):
+        self.make_board(); board = STORE_DATA[self.project.id]["files"]["board.json"]
+        code, out = self.run_cli(["set", "board", 'lanes:=[{"id":"core","name":"Core","serial":true},{"id":"side","name":"Side","serial":false}]', "limits.questionHours:=48",
+                                  'adapters.github:={"on": false}', 'readRefs:=["origin/dev", {"ref": "docs/plans", "paths": ["docs/*"]}]', "push:=false"])
+        self.assertEqual(code, 0, out); self.assertLessEqual(len(out.splitlines()), 3); board = self.record("board.json")
+        self.assertEqual([l["id"] for l in board["lanes"]], ["core", "side"]); self.assertEqual(board["limits"]["questionHours"], 48)
+        self.assertEqual(board["adapters"], {"github": {"on": False}}); self.assertEqual(board["readRefs"][1]["paths"], ["docs/*"]); self.assertIs(board["push"], False)
+        code, out = self.run_cli(["set", "board", 'adapters.github:={"on": true, "note": "x"}']); self.assertEqual(code, 0, out)
+        self.assertEqual(self.record("board.json")["adapters"]["github"], {"on": True, "note": "x"})
+        for bad in ("name=x", "projectBoard:=2", "push:=yes", "limits.nope:=1", "adapters.nope:={}", 'adapters.git:={"on": "no"}',
+                    "lanes:=[]", 'lanes:=[{"id": "Bad Id", "name": "x", "serial": true}]', "readRefs:=[{}]", "limits.questionHours:=-1"):
+            code, out = self.run_cli(["set", "board", bad]); self.assertEqual(code, 1, bad); self.assertTrue(out); self.assertLess(len(out), 200)
+        self.assertEqual(self.record("board.json")["projectBoard"], 1); self.assertEqual(self.record("board.json")["name"], "demo")
+        raw = {"id": "p1", "name": "Part one", "plan": "main:README.md"}; code, out = self.run_cli(["part", "-"], stdin=io.StringIO(json.dumps(raw))); self.assertEqual(code, 0, out)
+        self.assertRegex(self.record("parts/p1.json")["plan"], r"^main:README\.md@[0-9a-f]{8}$")
+        for bad, why in (("main:nope.md", "no file nope.md"), ("nope:README.md", "no branch nope"), ("README.md", "branch>:<path")):
+            code, out = self.run_cli(["set", "p1", "plan=" + bad]); self.assertEqual(code, 1, bad); self.assertIn(why, out)
+        code, out = self.run_cli(["set", "p1", "plan:=null"]); self.assertEqual(code, 0, out); self.assertIsNone(self.record("parts/p1.json")["plan"])
     def test_sandbox_inbox_and_apply_same_result(self):
         self.make_board()
         with mock.patch.object(FakeStore, "writable", return_value=False):
@@ -229,7 +248,9 @@ class CliTest(BoardTest):
         code, out = self.run_cli(["share", "--port", "9000", "--off"]); self.assertEqual(code, 0); self.assertEqual(SHARE_CALLS[-1], (9000, True))
         code, out = self.run_cli(["share", "--port", "x"]); self.assertEqual(code, 2)
         code, out = self.run_cli(["share"], cwd=self.root); self.assertEqual(code, 1)
-        code, out = self.run_cli(["where"]); self.assertEqual(code, 0); self.assertIn(self.project.slug, out)
+        code, out = self.run_cli(["where"]); self.assertEqual(code, 0); self.assertEqual(out.splitlines(), ["file://" + os.path.join(self.project.site_dir, "index.html")])
+        project_mod.write_json(os.path.join(self.home, "share.json"), {"url": "https://box.example/", "port": 8088})
+        code, out = self.run_cli(["where"]); self.assertEqual(code, 0); self.assertEqual(out.splitlines(), ["https://box.example/", "file://" + os.path.join(self.project.site_dir, "index.html")])
         code, out = self.run_cli(["where", "extra"]); self.assertEqual(code, 2)
         project_mod.register(self.project, "tester"); code, out = self.run_cli(["remove", self.project.id]); self.assertEqual(code, 0); self.assertIn("Removed", out)
         code, out = self.run_cli(["remove", "missing-id"]); self.assertEqual(code, 1)

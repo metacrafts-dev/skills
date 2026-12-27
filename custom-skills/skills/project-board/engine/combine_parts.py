@@ -1,82 +1,20 @@
 """Parts of a project: states, steps, bugs, conflicts and links (guides/design.md, sections 5 and 6). Pure."""
 
 import re
-from datetime import datetime, timedelta, timezone
 
-TICKET = re.compile(r"^#?(\d+)$")
+try:
+    from engine import combine_base as B
+except ImportError:  # the engine started from inside its own folder
+    import combine_base as B
+
+# the helpers every rule uses; other modules reach them through this one, as P.when, P.number and so on
+when, newest, newest_first, age, fresh, latest = B.when, B.newest, B.newest_first, B.age, B.fresh, B.latest
+cut, base, number, seq, listing, whole, OLD = B.cut, B.base, B.number, B.seq, B.listing, B.whole, B.OLD
+
 PLAN = re.compile(r"^([^:]+):(.+)@([0-9a-fA-F]{4,40})$")
 STANDALONE = r"(^|[/t-])%d([-_]|$)"
 NAMED = r"#%d\b|\b%d\b"
 ACTIVE = ("tested", "in review", "building", "merged")
-OLD = datetime.min.replace(tzinfo=timezone.utc)
-
-def when(text):
-    """ISO text -> a datetime that can be compared; anything unreadable -> None."""
-    if not isinstance(text, str):
-        return None
-    try:
-        moment = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
-
-def newest(*texts):
-    """The newest of several ISO texts, as it was written; None when there is none."""
-    best, best_at = None, None
-    for text in texts:
-        moment = when(text)
-        if moment and (best_at is None or moment > best_at):
-            best, best_at = text, moment
-    return best
-
-def newest_first(rows, key="at"):
-    """Rows newest first; rows without a time stay last, in their own order."""
-    return sorted(rows, key=lambda row: -(when(row.get(key)) or OLD).timestamp())
-
-def age(text, now):
-    """Minutes since a time; None when the time or now is unknown."""
-    moment = when(text)
-    return (now - moment).total_seconds() / 60 if moment and now else None
-
-def fresh(text, now, minutes):
-    """Is this time within the last minutes, or still to come? A time nobody knows is not."""
-    minutes_ago = age(text, now)
-    return minutes_ago is not None and minutes_ago <= minutes
-
-def latest(items, key="at"):
-    """The item with the newest time; None when no item has one."""
-    at = newest(*[item.get(key) for item in items])
-    return next((item for item in items if item.get(key) == at), None) if at else None
-
-def cut(text, limit=90):
-    """Plain text on one line, cut at a limit on a word boundary."""
-    flat = " ".join(str(text if text is not None else "").split())
-    if len(flat) <= limit:
-        return flat
-    return (flat[:limit - 1].rsplit(" ", 1)[0].rstrip(",;:.") or flat[:limit - 1]) + "…"
-
-def base(path):
-    """The file name of a path."""
-    return str(path or "").rsplit("/", 1)[-1]
-
-def number(value):
-    """12, "12" and "#12" -> 12; anything else -> None."""
-    if isinstance(value, bool) or value is None:
-        return None
-    found = TICKET.match(str(value).strip())
-    return int(found.group(1)) if found and int(found.group(1)) > 0 else None
-
-def seq(value):
-    """A list out of whatever the record or the facts hold."""
-    return list(value) if isinstance(value, (list, tuple)) else []
-
-def listing(value):
-    """The dicts of a list; anything else -> nothing."""
-    return [item for item in seq(value) if isinstance(item, dict)]
-
-def whole(value):
-    """A count out of whatever the facts hold."""
-    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
 
 def part_numbers(part):
     """The ticket numbers of a part: its tickets and the tickets of its steps."""
@@ -194,6 +132,50 @@ def state_of(part, ctx):
         return "merged", "partly merged", "pull request #%s is merged and work is left" % pr.get("number"), pr.get("mergedAt")
     return written, None, "the record says %s" % written, part.get("at")
 
+def cycles(parts):
+    """The groups of parts that wait for each other, directly or through others; each group sorted, [] when there is none."""
+    ids = {p.get("id") for p in parts if p.get("id")}
+    edges = {p.get("id"): [str(a) for a in seq(p.get("after")) if str(a) in ids] for p in parts if p.get("id")}
+    count, index, low, stack, on, out = 0, {}, {}, [], set(), []
+    for start in sorted(edges):
+        if start in index:
+            continue
+        work = [(start, 0)]
+        while work:
+            pid, position = work[-1]
+            if position == 0:
+                index[pid] = low[pid] = count
+                count += 1
+                stack.append(pid)
+                on.add(pid)
+            deeper = False
+            for i in range(position, len(edges[pid])):
+                other = edges[pid][i]
+                if other not in index:
+                    work[-1] = (pid, i + 1)
+                    work.append((other, 0))
+                    deeper = True
+                    break
+                if other in on:
+                    low[pid] = min(low[pid], index[other])
+            if deeper:
+                continue
+            if low[pid] == index[pid]:
+                group = []
+                while True:
+                    member = stack.pop()
+                    on.discard(member)
+                    group.append(member)
+                    if member == pid:
+                        break
+                if len(group) > 1 or pid in edges[pid]:
+                    out.append(sorted(group))
+            work.pop()
+            if work:
+                low[work[-1][0]] = min(low[work[-1][0]], low[pid])
+    return out
+
+
 def ticket_link(n, ctx):
     """{label, url} of a ticket number; None when there is no number."""
     if not n:
@@ -257,8 +239,9 @@ def conflict_of(part, state, ctx):
     if plan:
         ref, path, blob = plan.groups()
         for doc in ctx["docs"]:
+            # the plan names the first digits of the blob it was confirmed with; the facts carry the whole blob
             if (str(doc.get("ref") or "") == ref and str(doc.get("path") or "") == path
-                    and doc.get("blob") and str(doc.get("blob")) != blob):
+                    and doc.get("blob") and not str(doc.get("blob")).lower().startswith(blob.lower())):
                 return "the plan %s is not the one that was confirmed" % base(path)
     return None
 

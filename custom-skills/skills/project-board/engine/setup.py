@@ -1,8 +1,9 @@
 """Set up a project: record branch, registration, link, timer and first refresh."""
 import fcntl, os, re
-from . import VERSION, project as P, safe
+from . import VERSION, project as P, safe, vtuple
 
 LIMITS = {"recordBehindMinutes": 60, "questionHours": 24, "silentMinutes": 20}
+BUSY = set()  # the projects whose setup runs in this process right now
 
 def _root():
     return os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -21,9 +22,6 @@ def _version(root):
         elif text.split():
             return text.split()[0].lstrip("v")
     return None
-
-def _vtuple(value):
-    return tuple(int(part) for part in re.findall(r"\d+", str(value or "")))
 
 def _by():
     try:
@@ -106,7 +104,7 @@ def _link(found):
         target = link
     if target is not None:
         theirs_root = os.path.dirname(os.path.realpath(target))
-        ours, theirs = _vtuple(_version(root)), _vtuple(_version(theirs_root))
+        ours, theirs = vtuple(_version(root)), vtuple(_version(theirs_root))
         if theirs and ours <= theirs:
             return "already there: the board link"
     temp = os.path.join(folder, ".board-link-%d" % os.getpid())
@@ -136,7 +134,7 @@ def _timer_line():
     old = P.read_json(path, None)
     old = old if isinstance(old, dict) else {}
     other = old.get("path")
-    if not (isinstance(other, str) and _vtuple(_version(other)) > _vtuple(VERSION)):
+    if not (isinstance(other, str) and vtuple(_version(other)) > vtuple(VERSION)):
         data = {"version": VERSION, "path": _root(), "timer": kind}
         if old.get("timer") is not None and kind is None:
             data["timer"] = old.get("timer")
@@ -173,11 +171,18 @@ def _note(found, cwd):
         return ["already there: the note in %s" % name]
     return ["needs you: add this note to %s:\n\n%s" % (name, note)]
 
+def busy(pid):
+    """Is the setup of this project running in this process right now? Its own first refresh must not start it again."""
+    return pid in BUSY
+
+
 def run(cwd):
     """Set up the project in cwd; every line starts with made, already there or needs you."""
     found = P.find(cwd)
     if found is None:
         raise ValueError("This folder is in no git repository.")
+    if found.id in BUSY:
+        return ["already there: the board branch"]  # asked for twice in one process: the first run is still at work
     from . import store as store_mod
     store = store_mod.Store(found)
     try:
@@ -198,7 +203,11 @@ def run(cwd):
         return _sandbox(found, cwd)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        return _work(found, cwd)
+        BUSY.add(found.id)
+        try:
+            return _work(found, cwd)
+        finally:
+            BUSY.discard(found.id)
     finally:
         try:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -211,11 +220,11 @@ def _work(found, cwd):
     store = store_mod.Store(found)
     existed = bool(store.branch())
     exchange = store.exchange()
-    unreachable = "remote cannot be reached" in exchange.lower()
+    existed = bool(store.branch())  # the record may have come from the remote in this very exchange
     if existed:
         lines.append("already there: the board branch")
-    elif unreachable:
-        lines.append("needs you: the remote cannot be reached; no second record was made")
+    elif exchange.startswith("local only: the remote cannot be reached"):
+        return ["needs you: the remote cannot be reached; a second record would appear"]
     else:
         try:
             store.create(_settings(found))

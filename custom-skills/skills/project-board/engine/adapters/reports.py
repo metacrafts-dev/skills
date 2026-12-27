@@ -13,6 +13,17 @@ def _board_value(settings, key, default=None):
         if isinstance(board, dict) and key in board: return board[key]
     return default
 
+def _unique(base, used):
+    if base not in used:
+        used.add(base)
+        return base
+    number = 2
+    while "%s-%d" % (base, number) in used:
+        number += 1
+    found = "%s-%d" % (base, number)
+    used.add(found)
+    return found
+
 def _is_candidate(path):
     base = os.path.basename(path).lower()
     if base.endswith("_report.md"): return True
@@ -49,16 +60,20 @@ def collect(project, settings, before):
     tree = mdtext.Tree(project, settings)
     entries = _candidates(tree, deny)
     blobs = tree.blobs(entries)
-    reports = []
+    reports, used, times = [], set(), {}
     for entry in entries:
         path = entry["path"]
         text = mdtext.text_of(blobs.get(entry["blob"]))
         if text is None: continue
+        if entry["ref"] not in times: times[entry["ref"]] = tree.commits(entry["ref"])
         status, opened = _status_and_open(text)
         if status is None: continue
         fallback = os.path.basename(path)
         if fallback.lower().endswith(".md"): fallback = fallback[:-3]
         title = mdtext.title(text, fallback=fallback) or fallback
         if title.lower().startswith("status:"): title = fallback
-        reports.append({"path": path, "title": title, "status": status, "open": opened})
+        reports.append({"id": _unique(safe.ident(path) or "report", used), "path": path, "title": title,
+                        "status": status, "open": opened, "line": mdtext.first_useful_sentence(text),
+                        "ref": entry.get("ref"), "blob": entry.get("blob"),
+                        "updated": times[entry["ref"]].get(path)})
     return {"reports": reports}

@@ -117,8 +117,12 @@ def _bad(folder, path):
         pass
 
 
-def take(project_id):
-    """Every waiting request of one project, oldest first; a file that cannot be read goes to bad/."""
+def entries(project_id):
+    """Every waiting request of one project as (file name, request), oldest first; nothing is removed.
+
+    A file that cannot be read goes to bad/. The caller removes a request once it was carried out, so
+    that a refresh that dies in the middle loses nothing.
+    """
     project_id = _valid(project_id)
     if not os.path.lexists(os.path.join(project.paths()["inbox"], project_id)):
         return []
@@ -136,12 +140,44 @@ def take(project_id):
         if data is None:
             _bad(folder, path)
             continue
-        found.append(data)
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        found.append((name, data))
     return found
+
+
+def forget(project_id, name):
+    """A request that was carried out."""
+    try:
+        os.unlink(os.path.join(_folder(project_id), os.path.basename(str(name))))
+    except (OSError, InboxError):
+        pass
+
+
+def reject(project_id, name, data, why):
+    """A request that could not be carried out: it goes to bad/ with the reason, so that it is never lost.
+
+    The request itself leaves the inbox: filed once, it is not tried again by every later refresh.
+    """
+    folder = _folder(project_id)
+    bad = os.path.join(folder, "bad")
+    _make(bad)
+    _check(bad, "inbox folder for refused files")
+    name = os.path.basename(str(name)) or "entry.json"
+    target = os.path.join(bad, name)
+    if os.path.lexists(target):
+        target = os.path.join(bad, "%s-%08x" % (name, random.getrandbits(32)))
+    entry = dict(data) if isinstance(data, dict) else {"op": None, "args": data}
+    entry["why"] = str(why)
+    project.write_json(target, entry)
+    forget(project_id, name)
+    return target
+
+
+def take(project_id):
+    """Every waiting request of one project, oldest first; the files go."""
+    found = entries(project_id)
+    for name, _data in found:
+        forget(project_id, name)
+    return [data for _name, data in found]
 
 
 def _waits(folder):

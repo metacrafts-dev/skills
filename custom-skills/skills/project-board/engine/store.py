@@ -269,7 +269,10 @@ class Store:
 
     def exchange(self):
         from . import store_merge  # reads names of this module, so it cannot be imported above
-        return store_merge.exchange(self)
+        try:
+            return store_merge.exchange(self)
+        finally:
+            self._name = None  # the record may have arrived from the remote: look for the branch again
 
     def writable(self):
         common = self.project.common
