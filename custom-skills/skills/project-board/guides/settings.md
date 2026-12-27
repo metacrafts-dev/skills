@@ -1,6 +1,6 @@
 # Settings of a project
 
-They live in `board.json` on the `board` branch. Change one with `board set board <field>:=<json>`, for example:
+They are kept in `board.json` on the `board` branch. Change one with `board set board <field>:=<json>`, for example:
 
     board set board readRefs:='["origin/dev", {"ref": "docs/plans", "paths": ["docs/design/*"]}]'
 
@@ -10,7 +10,7 @@ They live in `board.json` on the `board` branch. Change one with `board set boar
 | `mainRef` | the branch that counts as "merged" |
 | `readRefs` | where documents are read, first match wins. An entry with `paths` gives only those |
 | `denyPaths` | documents that never appear, as patterns. Secrets and `.env` files are always left out |
-| `lanes` | `[{"id", "name", "serial"}]`; the first one is the core |
+| `lanes` | `[{"id", "name", "serial"}]`; the first one is the line the map follows |
 | `limits` | `recordBehindMinutes`, `questionHours`, `silentMinutes` |
 | `push` | false keeps the board on this computer. Public projects are never pushed |
 

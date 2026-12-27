@@ -27,12 +27,18 @@ def runbook(page, facts):
     line = next((t.strip() for t in markdown.splitlines() if t.strip() and not t.startswith(("#", "\x60\x60\x60", "~~~"))), "")
     fresh = {"id": "how-to-run", "title": title, "purpose": "runbook", "line": line[:180], "path": None, "ref": None,
              "updated": None, "risky": False, "url": None}
-    for index, doc in enumerate(entries):
+    old, kept = None, []
+    for doc in entries:
         if isinstance(doc, dict) and doc.get("purpose") == "runbook" and not doc.get("path") and not doc.get("ref"):
-            fresh.update({k: doc.get(k) for k in ("title", "line", "updated", "risky") if doc.get(k) is not None})
-            fresh["id"] = "how-to-run"; entries[index] = fresh
-            return entries, markdown
-    return entries + [fresh], markdown
+            if old is None: old = doc
+            continue
+        kept.append(doc)
+    if old:
+        fresh.update({k: old.get(k) for k in ("title", "line", "risky") if old.get(k) is not None})
+        fresh["id"] = "how-to-run"
+    position = next((i for i, doc in enumerate(kept) if isinstance(doc, dict) and doc.get("purpose") == "runbook"), 0)
+    kept.insert(position, fresh)
+    return kept, markdown
 
 
 def sources(facts):

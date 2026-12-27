@@ -10,6 +10,10 @@
 
     function hash() { try { return decodeURIComponent(window.location.hash.slice(1)); } catch (e) { return ''; } }
     function order(p) { return B.laneParts(p.lane).indexOf(p); }
+    function namesText(names) {
+      if (names.length <= 2) return names.join(', ');
+      return names.slice(0, 2).join(', ') + ' and ' + (names.length - 2) + ' more';
+    }
     function focus(id) {
       var t = id === 'fold' ? box.querySelector('.cfold .btn') : box.querySelector('[data-part="' + id.replace(/["\\]/g, '\\$&') + '"]');
       if (t) t.focus();
@@ -23,7 +27,7 @@
         return q.lane !== p.lane || order(q) > order(p);
       }).map(function (q) { return q.name; });
       if (!names.length && B.anchor(p.id, line) > row) names.push(line[B.anchor(p.id, line)].name);
-      return names.length ? 'after ' + names.join(', ') : '';
+      return names.length ? 'after ' + namesText(names) : '';
     }
 
     // A lane becomes one branch at the row of its first anchored part; parts without an anchor stay aside.
@@ -82,7 +86,7 @@
         core.appendChild(el('p', { class: 'foldback' }, back));
       }
       if (m.untied.length) {
-        core.appendChild(el('h2', { class: 't untied-title' }, 'Not tied to the core line'));
+        core.appendChild(el('h2', { class: 't untied-title' }, 'On their own'));
         m.untied.forEach(function (u) {
           core.appendChild(el('div', { class: 'crow free' }, el('div', { class: 'cbranches' },
             el('div', { class: 'branch' }, el('span', { class: 'lane-name' }, u.lane.name),
@@ -97,8 +101,8 @@
         var parts = B.laneParts(lane.id);
         // every need the lane's own line does not already show
         function needs(p) {
-          return (p.after || []).map(B.part).filter(function (q) { return q && (q.lane !== p.lane || order(q) > order(p)); })
-            .map(function (q) { return q.name; }).join(', ');
+          return namesText((p.after || []).map(B.part).filter(function (q) { return q && (q.lane !== p.lane || order(q) > order(p)); })
+            .map(function (q) { return q.name; }));
         }
         box.appendChild(el('p', { class: 'lane-name' }, lane.name));
         if (i && parts.length) box.appendChild(el('p', { class: 'lane-start' }, needs(parts[0]) ? 'starts after ' + needs(parts[0]) : 'starts after no other part'));
@@ -144,7 +148,12 @@
       var b = e.target.closest ? e.target.closest('[data-part]') : null;
       if (b) open(b.getAttribute('data-part') === openId ? '' : b.getAttribute('data-part'), true);
     };
-    if (lead) lead.textContent = 'Core parts go one at a time. The others can run beside them.';
+    if (lead) {
+      var firstLane = lanes.length ? lanes[0] : null, anySerial = lanes.some(function (l) { return l.serial; });
+      lead.textContent = (firstLane && firstLane.serial) || anySerial
+        ? (firstLane ? firstLane.name : '') + ': one after another. The others can run beside it.'
+        : 'All lanes can run side by side.';
+    }
     if (legend) {
       [[{ state: 'merged' }, 'finished'], [{ state: 'building' }, 'being built'], [{ state: 'idea' }, 'planned'],
         [{ state: 'merged', bug: {} }, 'broken'], [{ state: 'building', bug: {} }, el('span', { class: 'bad' }, 'has a bug')]]

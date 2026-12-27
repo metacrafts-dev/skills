@@ -190,7 +190,8 @@ def risks(page, ctx, extra):
             out.append({"what": "Branch %s has commits that are on no remote" % branch.get("name"),
                         "why": "its last commit is %d hours old" % (minutes // 60), "label": branch.get("name"),
                         "url": safe.no_login("%s/tree/%s" % (ctx["repo"], branch.get("name"))) if ctx["repo"] else None})
-    out += [{"what": "A document is hidden", "why": doc.get("why"), "label": None, "url": None} for doc in ctx["hidden"]]
+    out += [{"what": "A document is hidden", "why": doc.get("why"), "label": None, "url": None}
+            for doc in ctx["hidden"] if doc.get("why") != "denied path"]
     if page["meta"]["recordBehind"]:
         out.append({"what": "The record is behind", "why": page["meta"]["recordBehind"]["what"], "label": None, "url": None})
     return out + list(extra)

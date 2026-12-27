@@ -117,14 +117,15 @@ class Smaller(base.BoardTest):
 class Risks(base.BoardTest):
     def test_risks_of_the_facts(self):
         fx = facts(git=git(branches=[branch("feat/7", ahead=1), branch("feat/9", unpushed=2, at=ago(10))]),
-                   docs={"docs": [], "hidden": [{"path": "secrets/keys.md", "why": "denied path"}]},
+                   docs={"docs": [], "hidden": [{"path": "secrets/keys.md", "why": "denied path"},
+                                                {"path": "docs/link.md", "why": "symlink"}]},
                    testlogs={"runs": [{"name": "unit", "at": ago(1), "ok": False, "commit": "sha-feat/7", "path": "/tmp/log"}]})
         risks = page_of(part("a", tickets=[7], at=ago(0.1)), fx)["risks"]
         self.assertEqual([(r["what"], r["why"]) for r in risks], [
             ("Two sources disagree about A", "the record says planned, the script finds building"),
             ("The newest test run failed", "unit"),
             ("Branch feat/9 has commits that are on no remote", "its last commit is 10 hours old"),
-            ("A document is hidden", "denied path")])
+            ("A document is hidden", "symlink")])
         self.assertNotIn("secrets/keys.md", repr(risks))
 
     def test_risks_of_the_record_and_the_sources(self):

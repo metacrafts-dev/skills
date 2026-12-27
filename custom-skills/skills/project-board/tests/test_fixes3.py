@@ -31,6 +31,11 @@ class SafeMoreTest(BoardTest):
         "| Password | Hint |\n|---|---|\n| ******** | dots |",
         "password = \"\"",
         "test sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ok",
+        "'postgres://cms:'+encodeURIComponent(p)+'@127.0.0.1:5432/x'",
+        "| dist-tag | version | published |\n|---|---|---|\n| latest | 3.0.0-canary.ab12cd | 2026-12-27 |",
+        "| Earlier claim | Correction | Source |\n|---|---|---|\n| old claim | fixed claim | some-file2.md:12-48 |",
+        "| Link | Commit | Ticket | Note |\n|---|---|---|---|\n| https://example.com/a/b | 8d88ed83a1b2 | #1234 | Ab3xY9kLmN2pQ7rS |",
+        "| Thing | Password |\n|---|---|\n| release | 3.0.0-canary.ab12cd |",
     ]
     DANGEROUS = [
         fake("-----BEGIN ", "RSA PRIVATE KEY", "-----\nMIIE"),
@@ -53,16 +58,18 @@ class SafeMoreTest(BoardTest):
         "| id | token |\n|---|---|\n| 1 | " + fake("Zx9Q", "w8Er7Ty6Ui5O") + " |",
         "| name | secret |\n|---|---|\n| a | " + fake("Mn2P", "q7Rs9Tk4Wx5Z") + " |",
         "| step | api key |\n|---|---|\n| x | " + fake("Vb3N", "m6Qw8Er9Ty0U") + " |",
-        "| row | Key |\n|---|---|\n| 1 | " + fake("Hj4K", "l5Pq6Rs7Tu8V") + " |",
+        "| row | user password |\n|---|---|\n| 1 | " + fake("Hj4K", "l5Pq6Rs7Tu8V") + " |",
+        "| Ref | Note |\n|---|---|\n| x | " + fake("ghp_", "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5") + " |",
         "credential secret: " + fake("Ab3", "xY9kLmN2pQ7rS"),
         "token=" + fake("Bb4", "yZ0mN3qR8sT5uV6w"),
         "SSL_CERT password = " + fake("Cc5", "zA1nO4rS9tU6vW7x"),
         "| service | passwd |\n|---|---|\n| api | " + fake("Kd6M", "n8Pq0Rs2Tu4V") + " |",
     ]
 
-    def test_25_ordinary_and_25_dangerous_lines(self):
-        self.assertEqual(len(self.ORDINARY), 25)
-        self.assertEqual(len(self.DANGEROUS), 25)
+    def test_30_ordinary_and_26_dangerous_lines(self):
+        self.assertEqual(len(self.ORDINARY), 30)
+        self.assertEqual(len(self.DANGEROUS), 26)
+        self.assertGreaterEqual(safe.RULES, 3)
         for line in self.ORDINARY:
             with self.subTest(ordinary=line[:30]):
                 self.assertIsNone(safe.looks_secret(line), line)

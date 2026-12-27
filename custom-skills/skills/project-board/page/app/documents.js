@@ -168,10 +168,11 @@
     reader.setAttribute('aria-label', d ? String(d.title) : 'Document');
     if (!current) { var gone = id && /^[A-Za-z0-9_-]+$/.test(id); reader.appendChild(el('p', { class: 'empty' }, !id ? 'Choose a document to read.' : gone ? 'This document is no longer on the board.' : 'No document found for “' + id + '”.')); }
     else {
-      reader.appendChild(el('p', { class: 'doc-meta' },
-        d.path ? el('code', null, d.path) : el('span', { class: 'plain' }, 'Put together by the script from the project\'s own files.'),
-        ' · ', d.ref ? el('code', null, d.ref) : el('span', { class: 'miss' }, 'no branch'),
-        ' · changed ' + (B.ago(d.updated) || 'at an unknown time')));
+      var head = el('p', { class: 'doc-meta' },
+        d.path ? el('code', null, d.path) : el('span', { class: 'plain' }, 'Put together by the script from the project\'s own files.'));
+      if (d.ref) { head.appendChild(document.createTextNode(' · ')); head.appendChild(el('code', null, d.ref)); }
+      if (d.updated) { var changed = B.ago(d.updated); if (changed) head.appendChild(document.createTextNode(' · changed ' + changed)); }
+      reader.appendChild(head);
       if (d.risky) reader.appendChild(el('p', { class: 'doc-meta' }, 'Has commands that can delete or deploy.'));
       reader.appendChild(body);
       if (texts[current] !== undefined) paint(body, current);

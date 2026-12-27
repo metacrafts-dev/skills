@@ -6,7 +6,7 @@ import unicodedata
 from collections import Counter
 
 HIDDEN = "[hidden: looks like a secret]"
-RULES = 2
+RULES = 3
 
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
 _GITHUB = re.compile(r"\b(?:ghp_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,})\b")
@@ -19,7 +19,7 @@ _CREDENTIAL = re.compile(r"(?i)(?:password|passwd|token|secret|api_key)\s*[:=]\s
 _QUOTED_KEY = re.compile(
     r"""(?ix)(["'])(?:password|passwd|token|secret|api[_-]?key|apikey|access[_-]?key|auth[_-]?token)\1
         \s*[:=]\s*(["'])([^"'\n]{8,})\2""")
-_URL_LOGIN = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@[^\s]+")
+_URL_LOGIN = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@'\"\x60()\[\]{}<>]+:[^/\s@'\"\x60()\[\]{}<>+]+@[^\s]+")
 _AUTH = re.compile(r"(?i)\bAuthorization\s*:\s*(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})")
 _PLACEHOLDER = (
     re.compile(r"^sha256:[0-9a-fA-F]{64}$"),
@@ -89,6 +89,43 @@ def _is_separator(cells):
     return bool(cells) and all(re.fullmatch(r":?-{1,}:?", cell.strip()) for cell in cells)
 
 
+_CREDENTIAL_COLUMNS = ("password", "passwd", "secret", "token", "api key")
+_LINK_CELL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|www\.|mailto:)\S+$", re.I)
+_COMMIT_CELL = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_VERSION_CELL = re.compile(r"^v?[0-9]+(?:\.[0-9]+)+(?:[-+][0-9A-Za-z][0-9A-Za-z.-]*)?$", re.I)
+_DATE_CELL = re.compile(r"^[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)?$")
+_TICKET_CELL = re.compile(r"^(?:#[0-9]+|[A-Z][A-Z0-9]{1,}-[0-9]+)$")
+_FILE_LINE_CELL = re.compile(r"^[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+(?:-[0-9]+)?$")
+
+
+def _column_name(cell):
+    name = re.sub(r"[*\x60]", "", str(cell or "")).strip().lower()
+    name = re.sub(r"[_-]+", " ", name)
+    return re.sub(r"\s+", " ", name).strip(" :")
+
+
+def _credential_column(cell):
+    name = _column_name(cell)
+    if not name:
+        return False
+    if name in _CREDENTIAL_COLUMNS:
+        return True
+    words = name.split()
+    if words and words[-1] in ("password", "passwd", "secret", "token"):
+        return True
+    return name.endswith("api key")
+
+
+def _ordinary_cell(value):
+    text = str(value or "").strip().strip("\x60").strip()
+    if text.startswith("<") and text.endswith(">") and "://" in text:
+        text = text[1:-1].strip()
+    if re.fullmatch(r"\[[^\]]*\]\([^)]*\)", text):
+        return True
+    return any(pattern.match(text) for pattern in
+               (_LINK_CELL, _COMMIT_CELL, _VERSION_CELL, _DATE_CELL, _TICKET_CELL, _FILE_LINE_CELL))
+
+
 def _table_secret(text):
     lines = text.splitlines()
     for index in range(len(lines) - 1):
@@ -96,11 +133,14 @@ def _table_secret(text):
             continue
         if not _is_separator(_table_cells(lines[index + 1])):
             continue
+        credential = [_credential_column(cell) for cell in _table_cells(lines[index])]
         row = index + 2
         while row < len(lines) and "|" in lines[row] and lines[row].strip():
-            for cell in _table_cells(lines[row]):
+            for position, cell in enumerate(_table_cells(lines[row])):
+                if position >= len(credential) or not credential[position]:
+                    continue
                 value = re.sub(r"[*`]", "", cell).strip()
-                if _strict_secret(value):
+                if not _ordinary_cell(value) and _strict_secret(value):
                     return "table credential"
             row += 1
     return None
