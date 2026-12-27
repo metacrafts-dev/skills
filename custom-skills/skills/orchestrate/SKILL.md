@@ -31,7 +31,7 @@ Every model has exactly one owner harness; the registry's owner table names it. 
 3. **Foreign model → delegate to its owner.** When the lane's model belongs to another harness, dispatch that harness's delegate skill with that model — `/mcode-delegate`, `/zcode-delegate`, `/agy-delegate`, `/codex-delegate`, `/claude-delegate`, `/commandcode-delegate` — or hand the parcel to the botlink channel for a registered remote model.
 4. **No model runs outside its own harness.** The named exceptions are DeepSeek V4.1 Flash, served by MiniMax Code and Command Code, and Command Code's spare quota: relief for a drained owner, never a second home for a lane.
 5. **Effort is explicit.** The mcode-served Flash models refuse a native sub-agent run without one, and M4's default is `max` — pass the registry's effort on the sub-agent and on the relay.
-6. **The planner never collects or analyses on its own — its sub-agents and the fleet do.** Inside a Claude Code seat, **Sonnet is Opus's major sub-agent: the high-level work collector and analyzer.** Scouts, collectors, data agents, repository and work analysis, research and drafting are Sonnet sub-agents, and an Opus sub-agent is only for work that genuinely needs Opus-level judgment. The other models are helping hands for the planner too — while planning, analysing a repository, analysing work or researching, Opus dispatches whichever models fit the analysis instead of doing it itself. Any harness that serves a cheaper sibling of its seat model follows the same shape: the seat model decides, the sibling and the fleet do the legwork.
+6. **The planner never collects or analyses on its own — the fleet does, and fit decides who.** While planning, analysing a repository, analysing work or researching, Opus dispatches the model that fits best: **any model that can do it at the same quality or better than Sonnet is preferred**, and **Sonnet is used when it is the best fit** — for instance when the work must stay inside Claude's harness, or when nothing else matches its quality. Scouts, collectors, data agents, analysis and drafting all follow that fit rule, and an Opus sub-agent is only for work that genuinely needs Opus-level judgment. Any harness that serves a cheaper sibling of its seat model follows the same shape: the seat model decides, the fleet does the legwork.
 
 Worked example — running in **MiniMax Code**: M4, DeepSeek-Flash and MiniMax-M3.1-Flash lanes are native sub-agents (DeepSeek and M3.1 Flash at `high`, M4 at `medium`/`high`); GLM goes to `/zcode-delegate`; AGY, Helium and Neon go to `/agy-delegate`; the planner and main reviewer (Opus) go to `/claude-delegate`; peer review (Astra 6.3) goes to `/codex-delegate`; free and overflow work goes to `/commandcode-delegate`; botlink parcels go to the botlink MCP. The same fleet from a **GLM-owning harness** flips: GLM lanes become native sub-agents, `/zcode-delegate` is off limits, and the mcode-served models go to `/mcode-delegate`.
 
@@ -68,7 +68,7 @@ Lanes are fixed; who fills them follows ownership. The model registry — `<repo
 | Lane | Work |
 |------|------|
 | planner | decomposition, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points — it may leave each parcel's mechanical detail to M4, and it never collects or analyses on its own |
-| planner's helpers | high-level collecting and analysis — repositories, work, research — digested into briefs and reports: Sonnet sub-agents inside a Claude Code seat (Opus's major sub-agent), plus whichever other models fit the analysis; never Opus sub-agents |
+| planner's helpers | high-level collecting and analysis — repositories, work, research — digested into briefs and reports: the model that does it at the same quality or better than Sonnet, and Sonnet when it is the best fit; never Opus sub-agents |
 | implementation orchestrator | multi-parcel or hard rounds: dispatch the implementers, check what came back, own correctness |
 | implementers | mechanical, already-planned code — DeepSeek V4.1 Flash and GLM side by side, MiniMax M3.1 Flash next, then AGY Helium, the free model and botlink; they follow the roadmap and decide nothing |
 | high-bar implementer | hard long-horizon work, tricky debugging loops, ornate single-shot UI, and the detailed mechanical plans the implementers execute — MiniMax M4 only |
@@ -141,8 +141,9 @@ Code in parallel is unlimited; tests and builds are what saturate a box. They qu
 - Running a model outside its owner harness: GLM through opencode, Gemini through ZCode, Opus through an aggregator.
 - DeepSeek or GLM quota left unspent while parcels they fit wait on a costlier model.
 - A native sub-agent launched without the registry's explicit effort.
-- An Opus seat spawning Opus sub-agents for collecting, scouting or analysis work that Sonnet could carry.
-- The planner collecting, reading or analysing repositories, work or research itself instead of dispatching Sonnet and the other models as helpers.
+- An Opus seat spawning Opus sub-agents for collecting, scouting or analysis work another model could carry.
+- The planner collecting, reading or analysing repositories, work or research itself instead of dispatching helpers.
+- Defaulting the planner's helpers to Sonnet when another model fits the analysis as well or better.
 - The main session — or any reviewer lane — reading raw code or data that a cheaper worker could have digested into a brief.
 - Any lane idle while independent tasks wait.
 - A round that serializes parcels with no stated dependency, shared write set, or correctness risk.

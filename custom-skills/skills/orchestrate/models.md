@@ -13,11 +13,12 @@ goes to that harness and to nothing else:
 - **This harness owns the lane's model** → the lane is filled by *this harness's own sub-agents*
   running that model. Never dispatch the owner's delegate relay from the owner's own seat.
 - **Another harness owns it** → delegate to that harness (`/…-delegate`) and run the model there.
-- **The planner never collects or analyses on its own — its sub-agents and the fleet do.** In a Claude
-  Code seat, **Sonnet is Opus's major sub-agent: the high-level work collector and analyzer** —
-  scouts, collectors, data agents, repository and work analysis, research and drafting. An Opus
-  sub-agent is only for work that genuinely needs Opus-level judgment, and the other models are
-  helping hands for the planner too whenever they fit the analysis.
+- **The planner never collects or analyses on its own — the fleet does, and fit decides who.** While
+  planning, analysing a repository, analysing work or researching, Opus dispatches the model that
+  fits best: **any model that can do it at the same quality or better than Sonnet is preferred**,
+  and **Sonnet is used when it is the best fit** — for instance when the work must stay inside
+  Claude's harness, or when nothing else matches its quality. An Opus sub-agent is only for genuine
+  Opus-level judgment.
 
 One exception, because the model has no harness of its own: **DeepSeek V4.1 Flash is served by two
 harnesses** — MiniMax Code (`minimax/DeepSeek-Flash`) and Command Code
@@ -33,7 +34,7 @@ it; from any other seat use `/mcode-delegate` or `/commandcode-delegate`.
 | Gemini — Helium, Neon, Carbon, Argon | Antigravity (`agy`) | `/agy-delegate` | agy labels unverified (`agy models` returns 403 here); on Command Code: `google/gemini-helium`, `google/gemini-4-neon`, `google/gemini-4-carbon`, `google/gemini-4-argon` |
 | GPT Astra 6.3 | Codex (`codex`) | `/codex-delegate` | `gpt-6.3-astra` |
 | Opus (latest) | Claude Code (`claude`) | `/claude-delegate` | `--model opus` (alias = latest; currently Opus 5.6, `claude-opus-5-6`) |
-| Sonnet (latest) | Claude Code (`claude`) | `/claude-delegate` | `--model sonnet` (alias = latest) — the Claude seat's own workhorse for gathering and analysis |
+| Sonnet (latest) | Claude Code (`claude`) | `/claude-delegate` | `--model sonnet` (alias = latest) — the Claude seat's own model for gathering and analysis, used when it is the best fit |
 | free tier + spare quota | Command Code (`cmd`; `cmdc` on Windows — both on PATH here) | `/commandcode-delegate` | `stealth/crux-alpha:free` (pinned free implementer), `minimax/minimax-m4`, `deepseek/deepseek-v4.1-flash` |
 | botlink channel | botlink MCP (`https://botlink.bitrails.dev/mcp`) — no relay | — | a registered remote model pulls the task and posts a diff |
 
@@ -61,7 +62,7 @@ model**; MiniMax M4 is the high bar, not the default.
 | Lane | Model · owner harness · skill | Cap | Best at | Never give it |
 |---|---|---|---|---|
 | planner | Opus (latest) · Claude Code · `/claude-delegate` | few | decomposition into independent parcels, the implementation contract, worker briefs, choosing the implementer per parcel, genuine decision points; it may leave each parcel's mechanical detail to MiniMax M4, and it never collects or analyses on its own | bulk typing; raw code or data — briefs in, reports out; doing its own collecting or analysis |
-| planner's helpers | Sonnet (latest) · Claude Code — Opus's major sub-agent, native inside a Claude Code seat, else `/claude-delegate` with `--model sonnet`; the other models help with the analysis they fit | learn | high-level collecting and analysis for the planner and the main reviewer — repositories, work, research — digested into briefs and reports, so Opus never touches raw input | Opus-level judgment; the final call |
+| planner's helpers | fit decides: whichever model does the analysis at the same quality or better than Sonnet — Helium · agy, DeepSeek V4.1 Flash, GLM · zcode, MiniMax M3.1 Flash, the free model — and Sonnet (latest) · Claude Code · `/claude-delegate` with `--model sonnet` when it is the best fit | learn | high-level collecting and analysis for the planner and the main reviewer — repositories, work, research — digested into briefs and reports, so Opus never touches raw input | Opus-level judgment; the final call |
 | implementation orchestrator | MiniMax M4 · MiniMax Code · `/mcode-delegate` · effort `medium`/`high` | few | multi-parcel or hard rounds: dispatch the implementers, check what came back, own correctness before the planner sees it, and write each parcel's mechanical roadmap so implementers decide nothing | everyday implementation — that is what the implementers are for |
 | implementer (default) | DeepSeek V4.1 Flash · native sub-agent where served, else `/mcode-delegate` or `/commandcode-delegate` · effort `high` | learn | mechanical code from a finished roadmap — repetitive edits, bug fixes, tests, multi-file loops; it decides nothing | long-horizon agentic work, tricky debugging loops where it gets stuck, or any parcel still holding an open decision |
 | implementer 2 | MiniMax M3.1 Flash · MiniMax Code · `/mcode-delegate` · effort `high` | learn | the same mechanical, fully-planned work when DeepSeek and GLM are saturated | subtle decomposition or open decisions |
