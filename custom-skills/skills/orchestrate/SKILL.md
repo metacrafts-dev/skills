@@ -1,11 +1,14 @@
 ---
 name: orchestrate
-description: Rules of execution — plan in the main session, run everything else through the model fleet at maximum safe parallelism, orchestrate host resources, clean up. Invoked by hand.
-disable-model-invocation: true
+description: Rules of execution — plan in the main session, run everything else through the model fleet at maximum safe parallelism, orchestrate host resources, clean up. Use when the human asks to run as an orchestrator, to orchestrate a task, or to run work through the fleet in parallel; also invocable by hand as /orchestrate.
 argument-hint: "[load=N] [quota=wait|rotate] [mode=auto|delegate|subagent] — load: max % of box resources (default 50); quota: on a quota drain, wait for the reset (default) or rotate work to the next implementer lane; mode: override ownership resolution (default auto)"
 ---
 
 # Orchestrate
+
+## When this runs
+
+The human asks for it: `/orchestrate`, or any request to run as an orchestrator, to orchestrate a task, or to push work through the fleet in parallel. It does not start itself for ordinary work — an ordinary task stays an ordinary task until the human asks for orchestration.
 
 ## Verdict
 
