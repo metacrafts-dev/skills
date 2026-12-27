@@ -1,7 +1,7 @@
 """Reporting helpers for a refresh: changes, exchange result, timer risk, ring reason, the fetching answer, page risks."""
 import json, os, time
 from datetime import datetime, timedelta, timezone
-from . import clock as clockmod, project as P, sync_clean, sync_sources
+from . import clock as clockmod, mdtext, project as P, sync_clean, sync_sources
 
 TIMER_MINUTES, FAILURE_RING_HOURS = 10, 2
 KEEP_IDS, CHANGE_DAYS, KEEP_LINES = 500, 14, 2000
@@ -264,6 +264,12 @@ def command_exit(cwd=None):
         return 1
     return 0
 
+
+def missing_refs(found, board):
+    """Branches the settings name that this copy does not have: their documents and lists would be missing without a word."""
+    return sorted({"the branch %s is not in this copy of the project" % spec["ref"]
+                   for spec in mdtext.settings_refs(board if isinstance(board, dict) else {})
+                   if mdtext.resolve_ref(found, spec["ref"]) is None})
 
 def page_risks(problems, hits, pending, quarantined, failure, timer_line, notes, stopped=None, jumped_clock=False):
     out = []

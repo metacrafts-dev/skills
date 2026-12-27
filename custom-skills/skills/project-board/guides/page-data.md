@@ -13,7 +13,7 @@ Missing knowledge is `null` and must be shown as missing, never as fine.
 | decided.js | `decided` | `[{id, ask, words, at, home:{label,url}}]` newest first; `words` = the owner's exact words or null |
 | lanes.js | `lanes` | `[{id, name, serial:true\|false}]` first one is the core lane |
 | parts.js | `parts` | `[{id, name, lane, after:["partId"], goal, state, stateNote, steps:[{name, state:"done"\|"now"\|"next"}], bug:{what,since,label,url}\|null, conflict:"..."\|null, evidence, stateNote\|null, tests:"passed"\|"failed"\|"unknown"\|null, moved, links:[{label,url}]}]` in order within a lane |
-| now.js | `now` | `[{part, what, who, branch, moved, state:"working"\|"waiting for a test run"\|"silent"\|"paused"}]` |
+| now.js | `now` | `[{part, what, who, branch, moved, state:"working"\|"waiting for a test run"\|"silent"\|"paused"}]`; a finished part with nobody at work is left out |
 | changes.js | `changes`, `smaller` | `[{at, kind:"started"\|"step"\|"completed"\|"bug"\|"fixed"\|"released"\|"decided", part, text, label, url}]` newest first; `smaller = {count, since, text}` |
 | risks.js | `risks` | `[{what, why, label, url}]` |
 | lists.js | `lists` | `[{name, total, done, next, url}]` checklists and "only on paper" lists |

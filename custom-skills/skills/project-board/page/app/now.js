@@ -11,13 +11,14 @@
 
   function row(r, i) {
     var p = B.part(r.part);
+    var planned = p && (p.steps || []).some(function (s) { return s && s.state === 'now' && s.name === r.what; });
     var panel = el('div', { class: 'unfold', id: 'now-' + i, hidden: true },
       el('div', { class: 'card' }, el('p', { class: 'row-sub' },
         r.who ? 'By ' + r.who : el('span', { class: 'miss' }, 'no agent recorded'),
         ' on branch ',
         r.branch ? el('code', null, r.branch) : el('span', { class: 'miss' }, 'no branch recorded'))));
     var btn = el('button', { class: 'row', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'now-' + i },
-      el('span', { class: 'row-main' }, p && p.name ? p.name + ': ' : null, start(r.what)),
+      el('span', { class: 'row-main' }, p && p.name ? p.name + (planned ? ', next: ' : ': ') : null, start(r.what)),
       el('span', { class: 'row-sub' }, 'moved ' + (B.ago(r.moved) || 'at an unknown time'), r.state && r.state !== 'working' ? ' · ' + r.state : null));
     btn.onclick = function () {
       var open = btn.getAttribute('aria-expanded') !== 'true';

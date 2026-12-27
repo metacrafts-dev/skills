@@ -181,6 +181,10 @@ window.BOARD.parts = [
       {
         "name": "Try it at one desk",
         "state": "done"
+      },
+      {
+        "name": "Connect the reminder job",
+        "state": "now"
       }
     ],
     "bug": null,

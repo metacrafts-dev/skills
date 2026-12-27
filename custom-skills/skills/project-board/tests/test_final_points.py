@@ -3,8 +3,9 @@ import os
 import re
 
 from tests.base import BoardTest
+from tests.joined_base import read_assign
 from tests.test_combine import NOW, facts, healthy, part
-from engine import combine, render_docs
+from engine import combine, project, render_docs, store as store_mod, sync
 
 
 class RunbookPlaceTest(BoardTest):
@@ -48,6 +49,32 @@ class DeniedDocumentRiskTest(BoardTest):
         page = combine.build({}, fx, healthy(), None, NOW)[0]
         self.assertIn(("A document is hidden", "too large"),
                       [(row.get("what"), row.get("why")) for row in page["risks"]])
+
+
+class MissingRefRiskTest(BoardTest):
+    def notes_of(self, found):
+        self.assertTrue(sync.sync(found, "tester").get("ok"))
+        risks = read_assign(os.path.join(found.site_dir, "data", "risks.js"), "risks")
+        return [r for r in risks if r.get("what") == "Nothing found with these settings"]
+
+    def test_a_missing_branch_gives_one_risk_on_the_page(self):
+        repo = self.repo()
+        found = project.find(repo)
+        project.register(found, "tester")
+        store_mod.Store(found).create({"name": "demo", "mainRef": "main", "readRefs": ["gone-branch"]})
+        rows = self.notes_of(found)
+        self.assertEqual([(r.get("what"), r.get("why")) for r in rows],
+                         [("Nothing found with these settings", "the branch gone-branch is not in this copy of the project")])
+
+    def test_branches_this_copy_has_give_no_risk(self):
+        repo = self.repo()
+        found = project.find(repo)
+        project.register(found, "tester")
+        remote = self._git(repo, "remote", "get-url", "origin").strip()
+        self._git(remote, "branch", "side", self._git(repo, "rev-parse", "main").strip())  # only on the remote
+        store_mod.Store(found).create({"name": "demo", "mainRef": "main",
+                                       "readRefs": ["main", "origin/main", "origin/side"]})
+        self.assertEqual(self.notes_of(found), [])
 
 
 class GuidesTest(BoardTest):

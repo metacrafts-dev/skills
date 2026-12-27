@@ -9,7 +9,7 @@ except ImportError:  # the engine started from inside its own folder
 
 # the helpers every rule uses; other modules reach them through this one, as P.when, P.number and so on
 when, newest, newest_first, age, fresh, latest = B.when, B.newest, B.newest_first, B.age, B.fresh, B.latest
-cut, base, number, seq, listing, whole, OLD, run_head = B.cut, B.base, B.number, B.seq, B.listing, B.whole, B.OLD, B.run_head
+cut, base, number, seq, listing, whole, OLD, run_head, blob_url = B.cut, B.base, B.number, B.seq, B.listing, B.whole, B.OLD, B.run_head, B.blob_url
 
 PLAN = re.compile(r"^([^:]+):(.+)@([0-9a-fA-F]{4,40})$")
 STANDALONE = r"(^|[/t-])%d([-_]|$)"
@@ -211,7 +211,7 @@ def ref_link(text, ctx):
         return ticket_link(n, ctx)
     if not plan:
         return None
-    return {"label": base(plan[1]), "url": "%s/blob/%s/%s" % (ctx["repo"], plan[0], plan[1]) if ctx["repo"] else None}
+    return {"label": base(plan[1]), "url": blob_url(ctx["repo"], plan[0], plan[1]) if ctx["repo"] else None}
 
 def bug_of(part, ctx):
     """The bug of a part: the one in the record, else an open issue labelled bug that names one of its tickets."""

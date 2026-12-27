@@ -5,7 +5,8 @@
 
   B.ready(function () {
     var head = document.querySelector('[data-big-next]'), root = document.querySelector('[data-next]');
-    var lanes = B.laneList(), parts = B.parts || [], line = B.coreLine(), coreId = lanes.length ? lanes[0].id : '', n = parts.filter(B.active).length;
+    var lanes = B.laneList(), parts = B.parts || [], line = B.coreLine(), coreId = lanes.length ? lanes[0].id : '';
+    var n = parts.filter(function (p) { return p.state === 'building' || p.state === 'in review'; }).length;
     var planned = line.filter(function (p) { return !B.done(p) && !B.active(p); }).slice(0, 3);
     var next = planned[0] || parts.filter(function (p) { return !B.done(p) && !B.active(p); })[0];
 

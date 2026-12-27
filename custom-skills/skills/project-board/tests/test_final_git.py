@@ -400,7 +400,8 @@ class FetchStepTest(BoardTest):
         repo = self.repo()
         found = project.find(repo)
         self._git(repo, "config", "protocol.ext.allow", "always")
-        self._git(repo, "remote", "set-url", "origin", "ext::sleep 30")
+        marker = "30.%d" % os.getpid()  # other programs on this computer sleep 30 seconds too
+        self._git(repo, "remote", "set-url", "origin", "ext::sleep " + marker)
         started = time.monotonic()
         with mock.patch.object(fetching, "FETCH_SECONDS", 2):
             result = fetching.run(found, {}, 120)
@@ -416,7 +417,7 @@ class FetchStepTest(BoardTest):
                 continue
             try:
                 with open("/proc/%s/cmdline" % name, "rb") as handle:
-                    if b"sleep 30" in handle.read():
+                    if marker.encode() in handle.read():
                         alive.append(name)
             except OSError:
                 continue

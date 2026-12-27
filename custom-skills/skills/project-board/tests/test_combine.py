@@ -261,6 +261,35 @@ class Now(base.BoardTest):
         fx = facts(agents={"agents": [agent]}, git=git(worktrees=[tree("feat/7", movedAt=ago(0.1))]))
         self.assertEqual(page_of(part("a", tickets=[7]), fx)["now"][0]["state"], "paused")
 
+    def test_a_finished_part_at_rest_gives_no_row_but_one_with_an_agent_at_work_keeps_it(self):
+        gh = {"url": None, "issues": [issue(7, state="closed", reason="completed", closedAt=ago(5))], "prs": []}
+        agent = {"tool": "claude", "cwd": "/w", "branch": "feat/7", "status": "working", "movedAt": ago(2)}
+        self.assertEqual(page_of(part("a", tickets=[7]), facts(github=gh, agents={"agents": [agent]}))["now"], [])
+        agent.update(movedAt=ago(0.1))
+        rows = page_of(part("a", tickets=[7]), facts(github=gh, agents={"agents": [agent]}))["now"]
+        self.assertEqual([(r["part"], r["state"]) for r in rows], [("a", "working")])
+
+
+class Links(base.BoardTest):
+    def test_github_links_use_the_branch_without_the_remote_and_quote_the_path(self):
+        docs = {"docs": [{"id": "doc", "title": "Doc", "purpose": "guide", "line": None, "path": "docs/with space.md",
+                          "ref": "origin/dev", "blob": "b1", "updated": None, "risky": False}], "hidden": []}
+        decided = {"decided": [{"id": "q1", "ask": "ask", "words": None, "at": ago(1), "label": "spec",
+                                "path": "docs/spec.md", "ref": "origin/dev"}]}
+        record = {**part("a", plan="origin/dev:docs/plan one.md@aaaaaaaa"),
+                  **part("b", order=2, plan="docs/build-specs:docs/plan two.md@bbbbbbbb"),
+                  **decision("q2", home="origin/dev:docs/home.md@aaaaaaaa")}
+        page = page_of(record, facts(docs=docs, decisions=decided))
+        rows = {r["id"]: r for r in page["parts"]}
+        self.assertEqual(rows["a"]["links"][0]["url"], "https://github.com/example/demo/blob/dev/docs/plan%20one.md")
+        self.assertEqual(rows["b"]["links"][0]["url"],
+                         "https://github.com/example/demo/blob/docs/build-specs/docs/plan%20two.md")
+        self.assertEqual([d["url"] for d in page["docs"] if d["id"] == "doc"],
+                         ["https://github.com/example/demo/blob/dev/docs/with%20space.md"])
+        self.assertEqual([d["home"]["url"] for d in page["decided"] if d["id"] == "q1"],
+                         ["https://github.com/example/demo/blob/dev/docs/spec.md"])
+        self.assertEqual(page["waiting"][0]["source"]["url"], "https://github.com/example/demo/blob/dev/docs/home.md")
+
 
 class OddInput(base.BoardTest):
     def test_empty_input_gives_every_key_and_empty_lists(self):

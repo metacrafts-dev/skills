@@ -194,6 +194,8 @@ def now_rows(ctx):
         row = {"part": pid, "what": step if step is not None else (P.cut(part.get("goal"), 90) or None),
                "who": ", ".join(sorted({str(a.get("tool")) for a in box["agents"] if a.get("tool")})) or None,
                "branch": branch, "moved": moved, "state": now_state(box["agents"], moved, ctx)}
+        if pid is not None and part and row["state"] == "silent" and P.state_of(part, ctx)[0] in ("merged", "completed", "released"):
+            continue
         if pid is not None:
             rows.append(row)
         elif branch:
@@ -230,7 +232,7 @@ def doc_url(entry, ctx):
     """Where a file of the facts lives: on GitHub when the repository is known, else on the documents page."""
     ref, path = entry.get("ref"), entry.get("path")
     if not (isinstance(ref, str) and ref and isinstance(path, str) and path): return None
-    if ctx["repo"]: return "%s/blob/%s/%s" % (ctx["repo"], ref, path)
+    if ctx["repo"]: return P.blob_url(ctx["repo"], ref, path)
     row = ctx["docs_by"].get((ref, path))
     return "documents.html#%s" % row["id"] if row and row.get("id") else None
 

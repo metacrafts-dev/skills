@@ -181,6 +181,7 @@ def _round(found, by, force, deadline, from_timer):
     pending, quarantined = sync_inbox.status(found.id)
     empty_notes = ["nothing found with these settings" for _name, source in sorted(active.items())
                    if source.get("note") == "nothing found with these settings"]
+    empty_notes += sync_report.missing_refs(found, board)
     stopped = old_sync.get("stopped") if isinstance(old_sync.get("stopped"), dict) else None
     extra_risks = sync_report.page_risks(problems, hits, pending, quarantined, failure_text, timer_line, empty_notes,
                                          stopped=stopped, jumped_clock=bool(jumps))

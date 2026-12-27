@@ -2,6 +2,7 @@
 
 import re
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 try:
     from engine import clock
@@ -97,3 +98,7 @@ def run_head(commit, ctx):
         seen.add(key)
         hits.append(item)
     return hits[0] if len(hits) == 1 else None
+
+def blob_url(repo, ref, path):
+    """The address of a file on GitHub, which knows the branch without the name of the remote."""
+    return "%s/blob/%s/%s" % (repo, quote(ref[len("origin/"):] if ref.startswith("origin/") else ref), quote(path))
