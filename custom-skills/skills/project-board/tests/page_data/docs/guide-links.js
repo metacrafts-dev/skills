@@ -1,0 +1,3 @@
+window.BOARD = window.BOARD || {};
+window.BOARD.doc = window.BOARD.doc || {};
+window.BOARD.doc["guide-links"] = "# Link check\n\nAllowed links: [good https](https://example.com/safe), [good hash](#section), [good relative](guide-writing.html).\n\nThese ten links are plain text:\n\n- [bad1](javascript:alert(1))\n- [bad2](JaVaScRiPt:alert(1))\n- [bad3](file:///etc/passwd)\n- [bad4](FiLe:///etc/passwd)\n- [bad5](data:text/html,hi)\n- [bad6](DaTa:text/plain,hi)\n- [bad7](java&#x09;script:alert(1))\n- [bad8](fi&#x09;le:///etc/passwd)\n- [bad9](da&#x09;ta:text/plain,hi)\n- [bad10](http://evil.example/x)\n";

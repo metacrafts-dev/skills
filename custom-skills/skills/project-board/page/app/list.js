@@ -19,6 +19,7 @@
     root.textContent = '';
     if (!list.length) { root.appendChild(el('p', { class: 'empty' }, 'No projects yet.')); return; }
     list.forEach(function (p) { if (p && typeof p === 'object') root.appendChild(row(p)); });
+    B.autoDir(root);
   }
 
   B.ready(function () {

@@ -72,12 +72,22 @@ window.BOARD.docs = [
   },
   {
     "id": "guide-writing",
-    "title": "Writing guide",
+    "title": "دليل الكتابة",
     "purpose": "guide",
     "line": "Short plain words for the harbor notices",
     "path": "docs/writing.md",
     "ref": "main:708192a3",
     "updated": "2026-12-25T12:00:00+02:00",
+    "risky": false
+  },
+  {
+    "id": "guide-links",
+    "title": "Link check",
+    "purpose": "guide",
+    "line": "Which links are safe to click",
+    "path": "docs/links.md",
+    "ref": "main:8192a3b4",
+    "updated": "2026-12-25T11:00:00+02:00",
     "risky": false
   }
 ];

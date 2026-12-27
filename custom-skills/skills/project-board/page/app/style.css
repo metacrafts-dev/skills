@@ -13,7 +13,7 @@ h1, h2, h3, h4, p, ul, ol, dl, dd, figure, pre { margin: 0; }
 a { color: var(--track); text-underline-offset: .2em; text-decoration-thickness: 1px; }
 :focus-visible { outline: 2px solid var(--track); outline-offset: 3px; }
 button, input, select { font: inherit; color: inherit; }
-code, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .875em; }
+code, pre { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: .875em; } .commit { display: inline-block; max-width: 8ch; overflow: hidden; white-space: nowrap; vertical-align: bottom; }
 .wrap { max-width: 46rem; margin-inline: auto; padding-inline: 1rem; }
 [data-page="roadmap"] .wrap, [data-page="documents"] .wrap { max-width: 72rem; }
 .skip { position: absolute; left: -99rem; top: 0; z-index: 5; padding: .75rem 1rem; background: var(--page); } .skip:focus { left: 0; }
@@ -42,7 +42,7 @@ main { padding-block: 1.5rem 3rem; }
 .big { margin-block: 1rem 2.5rem; font-size: clamp(1.6rem, 4.5vw, 2.5rem); font-weight: 400; line-height: 1.25; letter-spacing: -.01em; text-wrap: balance; }
 .big a { position: relative; color: inherit; }
 .big a::after { content: ""; position: absolute; inset: -6px -8px; }
-.big .need, .big .need a { color: var(--need); }
+.big .need, .big .need a { color: var(--need); } .big .quiet { color: var(--quiet); font-size: .9375rem; }
 .page-title { margin-block: 1rem .5rem; font-size: 1.5rem; font-weight: 400; line-height: 1.3; }
 .t { margin-block: 2.5rem .5rem; font-size: .875rem; font-weight: 600; }
 .t.need { margin-inline-start: -.6rem; padding-inline-start: calc(.6rem - 3px); border-inline-start: 3px solid var(--need); }
@@ -52,7 +52,7 @@ main { padding-block: 1.5rem 3rem; }
 .rows > .more { border-top: 1px solid var(--line); }
 .row { display: block; width: 100%; min-height: 44px; padding: .7rem 0; text-align: start; background: none; border: 0; color: inherit; text-decoration: none; cursor: pointer; }
 [data-needs] .row { padding-block: 10px; }
-.row-main { display: block; }
+.row-main { display: block; text-align: left; }
 .row:hover > .row-main { text-decoration: underline; text-decoration-thickness: 1px; }
 .row-main .st-state, .facts .st-state { display: inline; color: inherit; font-size: inherit; }
 .row-sub { display: block; color: var(--quiet); font-size: .9375rem; }
@@ -161,7 +161,7 @@ main { padding-block: 1.5rem 3rem; }
 /* Documents */
 .docs { display: grid; grid-template-columns: 19rem minmax(0, 1fr); gap: 2rem; align-items: start; }
 .doc-side .side { margin-block: .5rem; } .doc-side .side > summary { color: var(--text); font-size: .875rem; font-weight: 600; }
-.doc-side .row { overflow-wrap: anywhere; }
+.doc-side .row { overflow-wrap: anywhere; } .doc-side .denied { padding-block: .7rem; color: var(--quiet); font-size: .875rem; }
 .doc-side .row-sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .doc-side .row[aria-current="true"] .row-main { text-decoration: underline; text-decoration-thickness: 2px; }
 .reader { min-width: 0; max-width: 46rem; }

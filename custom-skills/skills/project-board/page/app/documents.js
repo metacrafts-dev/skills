@@ -15,7 +15,6 @@
     [/--force/, 'does not ask first'],
     [/<[^>]+>/, 'has a placeholder to fill in']
   ];
-
   function script(src, done) {
     var s = document.createElement('script');
     s.src = src;
@@ -30,7 +29,6 @@
     if (!hits.length) return '';
     return hits.length > 2 ? hits.slice(0, -1).join(', ') + ' and ' + hits[hits.length - 1] : hits.join(' and ');
   }
-
   function fail(d, note) {
     var box = el('div', { class: 'mermaid' });
     if (note) box.appendChild(el('p', { class: 'miss' }, note));
@@ -73,11 +71,11 @@
     diagrams.push(d);
     if (window.mermaid) draw(); else script('lib/mermaid.min.js', function (ok) { if (ok) draw(); else fail(d, 'The diagram program is not loaded yet.'); });
   }
-
   function render(body, src) {
     var box = el('div'); // detached, so that no remote image is requested before it is replaced by its alt text
     if (!md) {
       md = window.markdownit({ html: false, linkify: false });
+      md.validateLink = function () { return true; }; // every destination is checked below against B.safeUrl
       md.renderer.rules.image = function (tokens, idx, options, env, self) { // a remote image is never requested: its alt text is shown
         var t = tokens[idx], src = t.attrGet('src') || '', alt = self.renderInlineAsText(t.children, options, env);
         if ((/^[a-z][a-z0-9+.-]*:/i.test(src) && !/^data:/i.test(src)) || src.charAt(0) === '/') return '<span class="miss">' + md.utils.escapeHtml(alt || 'image') + '</span>';
@@ -117,7 +115,6 @@
     B.autoDir(box, 'p,h1,h2,h3,h4,h5,h6,li,dt,dd,td,th,blockquote,pre,figcaption,summary');
     body.appendChild(box);
   }
-
   function paint(body, id) {
     body.textContent = '';
     if (texts[id] === null) { body.appendChild(el('p', { class: 'miss' }, 'This document could not be loaded (data/docs/' + id + '.js).')); return; }
@@ -158,6 +155,9 @@
       listRoot.appendChild(group(k, title, by[k].map(docRow), q ? true : (k in opened ? opened[k] : k === 'runbook'), 'No documents yet.'));
     });
     if (notes.length || !q) listRoot.appendChild(group('notes', 'Side notes and side tasks', notes.map(noteRow), q ? true : opened.notes === true, 'No side notes or tasks.'));
+    var denied = B.meta && typeof B.meta.deniedDocs === 'number' && isFinite(B.meta.deniedDocs) ? Math.floor(B.meta.deniedDocs) : 0;
+    if (denied > 0) listRoot.appendChild(el('p', { class: 'denied' }, denied + (denied === 1 ? ' file is left out on purpose.' : ' files are left out on purpose.')));
+    B.autoDir(listRoot);
   }
 
   function open(id, move) {
@@ -166,7 +166,7 @@
     current = d && /^[A-Za-z0-9_-]+$/.test(d.id) ? d.id : '';
     reader.textContent = '';
     reader.setAttribute('aria-label', d ? String(d.title) : 'Document');
-    if (!current) { reader.appendChild(el('p', { class: 'empty' }, id ? 'No document found for “' + id + '”.' : 'Choose a document to read.')); }
+    if (!current) { var gone = id && /^[A-Za-z0-9_-]+$/.test(id); reader.appendChild(el('p', { class: 'empty' }, !id ? 'Choose a document to read.' : gone ? 'This document is no longer on the board.' : 'No document found for “' + id + '”.')); }
     else {
       reader.appendChild(el('p', { class: 'doc-meta' },
         d.path ? el('code', null, d.path) : el('span', { class: 'plain' }, 'Put together by the script from the project\'s own files.'),

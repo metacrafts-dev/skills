@@ -13,7 +13,6 @@ window.BOARD = window.BOARD || {};
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var DONE = { merged: 1, completed: 1, released: 1 }, ACTIVE = { building: 1, 'in review': 1, tested: 1 };
   var queue = [], loaded = false, themeFns = [];
-
   // Elements are built from text and attribute values only, never from HTML.
   function add(e, c) {
     if (c === null || c === undefined || c === false) return;
@@ -31,14 +30,16 @@ window.BOARD = window.BOARD || {};
     }
     return e;
   };
-
-  // Only https, in-page and site-relative links are kept.
+  // Only https, http to the same site, in-page and relative links are kept.
   B.safeUrl = function (u) {
-    if (typeof u !== 'string') return null;
-    var s = u.trim();
+    if (typeof u !== 'string' || /[\u0000-\u001F\u007F-\u009F]/.test(u)) return null;
+    var s = u.trim(), d = s;
     if (!s || /\s/.test(s)) return null;
+    try { d = decodeURIComponent(s); } catch (e) { d = s; }
+    if (/[\u0000-\u001F\u007F-\u009F]/.test(d)) return null;
     if (/^https:\/\//i.test(s) || s.charAt(0) === '#') return s;
-    if (/^[a-z][a-z0-9+.-]*:/i.test(s) || s.charAt(0) === '/' || s.indexOf('..') > -1) return null;
+    if (/^http:\/\//i.test(s)) { try { var x = new URL(s, window.location.href); if ((window.location.protocol === 'http:' || window.location.protocol === 'https:') && x.host === window.location.host) return s; } catch (e) { /* not a url */ } return null; }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(s) || /^[a-z][a-z0-9+.-]*:/i.test(d) || s.charAt(0) === '/' || s.indexOf('..') > -1 || d.indexOf('..') > -1) return null;
     return s;
   };
   B.link = function (label, url) { var u = B.safeUrl(url); return u ? B.el('a', { href: u }, label) : B.el('span', null, label); };
@@ -54,7 +55,6 @@ window.BOARD = window.BOARD || {};
       if (ARABIC.test(selector ? e.textContent : own)) e.setAttribute('lang', 'ar');
     }
   };
-
   // Time. In a snapshot, "ago" is measured from the moment of the facts.
   function ms(iso) { var t = Date.parse(iso); return isNaN(t) ? null : t; }
   function hm(d) { var p = function (n) { return (n < 10 ? '0' : '') + n; }; return p(d.getHours()) + ':' + p(d.getMinutes()); }

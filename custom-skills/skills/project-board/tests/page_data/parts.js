@@ -75,8 +75,8 @@ window.BOARD.parts = [
       "intake"
     ],
     "goal": "Keep holds clear and easy to check.",
-    "state": "completed",
-    "stateNote": null,
+    "state": "released",
+    "stateNote": "in version 1.2, live",
     "steps": [
       {
         "name": "Write down the rule",
@@ -108,7 +108,7 @@ window.BOARD.parts = [
     ],
     "goal": "Keep members clear and easy to check.",
     "state": "completed",
-    "stateNote": null,
+    "stateNote": "live, switched off",
     "steps": [
       {
         "name": "Write down the rule",
@@ -325,14 +325,14 @@ window.BOARD.parts = [
   },
   {
     "id": "archive",
-    "name": "Archive",
+    "name": "الأرشيف",
     "lane": "core",
     "after": [
       "reports"
     ],
     "goal": "Keep archive clear and easy to check.",
-    "state": "planned",
-    "stateNote": null,
+    "state": "merged",
+    "stateNote": "live, switched off",
     "steps": [
       {
         "name": "Write down the rule",

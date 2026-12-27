@@ -9,6 +9,7 @@ window.BOARD.meta = {
     "since": "2026-12-26T18:00:00+02:00",
     "what": "two questions are not filed yet"
   },
+  "deniedDocs": 4,
   "sources": [
     {
       "name": "GitHub",
