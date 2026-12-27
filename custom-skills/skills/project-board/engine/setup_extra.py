@@ -1,5 +1,5 @@
 """Setup helpers: the installed copy of the engine, its manifest, verification, and allowances."""
-import glob, hashlib, json, os, re, shutil, tempfile
+import glob, hashlib, json, os, re, shlex, shutil, tempfile
 from . import VERSION, project as P, vtuple
 
 
@@ -273,6 +273,6 @@ def allowance_lines(found, board):
             continue
         seen.add(text)
         if _needs(found, text):
-            folder = text if any(ch in text for ch in "*?[") else os.path.join(text, "*")
-            lines.append("needs you: allow access to %s with: board allow %s" % (text, folder))
+            pattern = text if any(ch in text for ch in "*?[") or not os.path.isdir(text) else os.path.join(text, "*")
+            lines.append("needs you: allow access to %s with: board allow %s" % (text, shlex.quote(pattern)))
     return lines

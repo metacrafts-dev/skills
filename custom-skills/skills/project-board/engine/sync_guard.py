@@ -4,6 +4,7 @@ from . import clock, project as P
 
 VISIBILITY_MINUTES = 30
 MANY_ADDRESSES = "the remote has more than one push address"
+REWRITTEN = "git settings (url.*.insteadOf) would change the push address a second time"
 
 
 def push_remote(project):
@@ -13,9 +14,20 @@ def push_remote(project):
     return "origin" if "origin" in names else sorted(names)[0]
 
 
+def _rewritten_again(project, address):
+    """Would git push to another place than this address? It applies its url.*.insteadOf rules once more."""
+    rules = P.git(project, "config", "-z", "--get-regexp", r"^url\..*\.(push)?insteadof$", check=False)
+    for rule in rules.split("\0"):
+        key, _, start = rule.partition("\n")
+        if start and address.startswith(start):
+            if key[len("url."):key.rindex(".")] + address[len(start):] != address:
+                return True
+    return False
+
+
 def push_address(project):
     """(address, why): THE push address, the one line of `git remote get-url --push --all`;
-    (None, reason) when there is none, more than one, or it cannot be read."""
+    (None, reason) when there is none, more than one, it cannot be read, or git would rewrite it again."""
     remote = push_remote(project)
     if not remote:
         return None, "there is no remote"
@@ -25,6 +37,8 @@ def push_address(project):
         return None, "there is no remote push address"
     if len(urls) > 1:
         return None, MANY_ADDRESSES
+    if _rewritten_again(project, urls[0]):
+        return None, REWRITTEN
     return urls[0], ""
 
 

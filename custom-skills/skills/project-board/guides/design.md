@@ -43,7 +43,7 @@ No tool owns the timer.
 
 Variables move paths: `PROJECT_BOARD_HOME` (state), `PROJECT_BOARD_BIN` (`~/.local/bin`), `PROJECT_BOARD_UNITS` (units), `PROJECT_BOARD_INBOX`, `PROJECT_BOARD_CONFIG` (`~/.config/project-board`), `PROJECT_BOARD_USER_HOME` (agents adapter). `PROJECT_BOARD_DRY=1` replaces `systemctl`/`tailscale`/`curl`/`gh` by a stub logging `$PROJECT_BOARD_HOME/dry.log` (program, argument count, cleaned stdin) and answering from `$PROJECT_BOARD_HOME/dry/<program>.json`. **Tests use `unittest`, throwaway repositories and `tests/base.py`, which sets all to a temp folder**; touching the real home, `/etc`, real inbox or real phone is a fault.
 
-`id` = first 12 hex of sha256 of the real git common dir path. `slug` = main worktree folder in `[a-z0-9-]`, with `-<id[:4]>` when taken. `roots` = up to five root commits of `mainRef` else remote default else `HEAD`; never board refs; saved at registration. `public` is true/false/null; `publicFor` = sha256 of the real push address (`git remote get-url --push`); a changed address resets `public` null; `visibilityAt`/`visibilityError`: last check and failure.
+`id` = first 12 hex of sha256 of the real git common dir path. `slug` = main worktree folder in `[a-z0-9-]`, with `-<id[:4]>` when taken. `roots` = up to five root commits of `mainRef` else remote default else `HEAD`; never board refs; saved at registration. `public` is true/false/null; `publicFor` = sha256 of the real push address (`git remote get-url --push`), refused when git would rewrite it again; a changed address resets `public` null; `visibilityAt`/`visibilityError`: last check and failure.
 
 `allow.json` is `{"<project id>":{"files":["/abs/folder/*"],"push":"<sha256>"}}`. `board allow <folder pattern>` adds a pattern; `board allow --push` stores the hash of the present push address, not only the project. File allowances compare real paths, follow no symlink out of an allowed folder, and accept regular files only.
 
@@ -83,7 +83,7 @@ ids match `^[a-z0-9][a-z0-9-]{1,47}$`. JSON sorted, 2 spaces, UTF-8, final newli
 
 **engine/share.py**: `share(port=8088,off=False)->list[str]`: only on `board share`, `tailscale serve --bg --http=<port> <site folder>`; says the address; refuses a used port; the same port again only says it; `--off` ends only what it started. `share.json` is `{url,port}`.
 
-**engine/fetching.py**: `run(project,settings,seconds)->{ok,note,at}` fetches at most 60 s (20 s while there is no page), `--no-recurse-submodules`, default unpack limits; a timeout kills its group (SIGTERM, 3 s, SIGKILL) and sweeps new, closed, earlier-written temporary object names. Failures wait 5 min, 30 min, 2 h, then 6 h.
+**engine/fetching.py**: `run(project,settings,seconds)->{ok,note,at}` fetches at most 60 s (20 s while there is no page), `--no-recurse-submodules`, default unpack limits; a timeout kills its group (SIGTERM, 3 s, SIGKILL); leftovers are git's to clean. Failures wait 5 min, 30 min, 2 h, then 6 h.
 
 **engine/fetchlib.py**: `mermaid()->bool`: downloads mermaid@13.0.0 from jsdelivr into state once, checks sha256, copies to `site/<slug>/lib/`; else page shows diagram source.
 

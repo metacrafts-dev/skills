@@ -86,3 +86,27 @@ class Fixes2SetupTest(BoardTest):
         with mock.patch.object(sync, "sync", return_value={"ok": True}):
             second = setup.run(repo)
         self.assertNotIn("needs you: allow access to %s" % data, "\n".join(second))
+
+    def test_allowance_lines_suggest_a_pattern_that_allows_and_quote_glob_characters(self):
+        repo = self.repo()
+        found = project.find(repo)
+        outside = os.path.join(self.root, "outside")
+        os.makedirs(outside)
+        data = os.path.join(outside, "log.md")
+        write(data, "log\n")
+        folder = os.path.join(outside, "more")
+        os.makedirs(folder)
+        write(os.path.join(folder, "inner.md"), "inner\n")
+        cfg = settings()
+        cfg["adapters"] = {"guesses": {"on": True, "guesses": [
+            {"file": data, "pattern": "TODO"},
+            {"file": folder, "pattern": "TODO"},
+            {"file": os.path.join(folder, "*.md"), "pattern": "TODO"}]}}
+        lines = setup_extra.allowance_lines(found, cfg)
+        joined = "\n".join(lines)
+        self.assertIn("needs you: allow access to %s with: board allow %s" % (data, data), joined)
+        self.assertIn("needs you: allow access to %s with: board allow '%s'" % (folder, os.path.join(folder, "*")), joined)
+        pattern = os.path.join(folder, "*.md")
+        self.assertIn("needs you: allow access to %s with: board allow '%s'" % (pattern, pattern), joined)
+        project.allow(found, data)
+        self.assertTrue(project.allowed(found, data))

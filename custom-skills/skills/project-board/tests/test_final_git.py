@@ -107,6 +107,48 @@ class PushAddressTest(BoardTest):
             self.assertEqual(self._git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/board").strip(), "")
         self.assertEqual(project.may_push(found), (False, "the remote has more than one push address"))
 
+    def test_one_insteadof_rule_gives_the_address_it_points_to(self):
+        repo = self.repo()
+        found = project.find(repo)
+        origin = self._git(repo, "remote", "get-url", "origin").strip()
+        other = bare(self, "instead")
+        self._git(repo, "config", "url.%s.insteadOf" % other, origin)
+        self.assertEqual(sync_guard.push_address(found), (other, ""))
+
+    def test_a_second_rule_that_would_rewrite_the_address_again_is_refused(self):
+        repo = self.repo()
+        found = project.find(repo)
+        project.register(found, "tester")
+        store = store_mod.Store(found)
+        store.create(settings())
+        first = bare(self, "rewrite-first")
+        second = bare(self, "rewrite-second")
+        origin = self._git(repo, "remote", "get-url", "origin").strip()
+        self._git(repo, "config", "url.%s.insteadOf" % first, origin)
+        self._git(repo, "config", "url.%s.insteadOf" % second, first)
+        self.assertEqual(sync_guard.push_address(found), (None, sync_guard.REWRITTEN))
+        self.assertIsNone(sync_guard.address_hash(found))
+        self.assertEqual(sync_guard.may_push(found), (False, sync_guard.REWRITTEN))
+        self.assertEqual(store.exchange(), "local only: " + sync_guard.REWRITTEN)
+        for remote in (first, second):
+            self.assertEqual(self._git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/board").strip(), "")
+
+    def test_a_second_pushinsteadof_rule_is_refused_too(self):
+        repo = self.repo()
+        found = project.find(repo)
+        project.register(found, "tester")
+        store = store_mod.Store(found)
+        store.create(settings())
+        first = bare(self, "pushfirst")
+        second = bare(self, "pushsecond")
+        origin = self._git(repo, "remote", "get-url", "origin").strip()
+        self._git(repo, "config", "url.%s.insteadOf" % first, origin)
+        self._git(repo, "config", "url.%s.pushInsteadOf" % second, first)
+        self.assertEqual(sync_guard.push_address(found), (None, sync_guard.REWRITTEN))
+        self.assertEqual(store.exchange(), "local only: " + sync_guard.REWRITTEN)
+        for remote in (first, second):
+            self.assertEqual(self._git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/board").strip(), "")
+
     def test_github_is_asked_about_exactly_the_push_address(self):
         repo = self.repo(remote=True)
         fetch = bare(self, "fetchside")
@@ -363,33 +405,6 @@ class FetchStepTest(BoardTest):
             except OSError:
                 continue
         self.assertEqual(alive, [], "the killed fetch left a process behind")
-
-    def test_tmp_objects_are_swept_only_under_the_rules(self):
-        objects = os.path.join(self.root, "common", "objects")
-        pack = os.path.join(objects, "pack")
-        os.makedirs(pack)
-        old = os.path.join(pack, "tmp_pack_old")
-        write_file(old, "x")
-        new_open = os.path.join(pack, "tmp_pack_open")
-        handle = open(new_open, "wb")
-        new_future = os.path.join(pack, "tmp_pack_future")
-        write_file(new_future, "x")
-        os.utime(new_future, (time.time() + 1000,) * 2)
-        incoming = os.path.join(objects, "incoming-abc")
-        os.makedirs(incoming)
-        write_file(os.path.join(incoming, "pack"), "x")
-        objdir = os.path.join(objects, "tmp_objdir-xyz")
-        os.makedirs(objdir)
-        ended = time.time()
-        fetching._sweep(os.path.dirname(objects), [old], ended)
-        self.assertTrue(os.path.exists(old), "a known name is git's business")
-        self.assertTrue(os.path.exists(new_open), "a name open in a process stays")
-        self.assertTrue(os.path.exists(new_future), "a name written after our kill stays")
-        self.assertFalse(os.path.exists(incoming))
-        self.assertFalse(os.path.exists(objdir))
-        handle.close()
-        fetching._sweep(os.path.dirname(objects), [], ended)
-        self.assertFalse(os.path.exists(new_open))
 
     def test_the_adapter_only_reads_fetch_json(self):
         repo = self.repo(remote=False)

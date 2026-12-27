@@ -145,6 +145,30 @@ class MdtextLinearTest(_Base):
                     self.assertLess(time.monotonic() - started, 1.0, "%s slow on case %d" % (name, index))
 
 
+class StripMarksBoundedTest(_Base):
+    def test_single_mark_repeats_60000_characters_under_one_second(self):
+        for piece in ("_a ", "*a "):
+            text = piece * (60000 // len(piece))
+            with self.subTest(piece=piece):
+                calls = {
+                    "strip_marks": lambda t=text: mdtext.strip_marks(t),
+                    "title": lambda t=text: mdtext.title(t, fallback="x"),
+                    "first": lambda t=text: mdtext.first_useful_sentence(t),
+                }
+                for name, fn in calls.items():
+                    started = time.monotonic()
+                    fn()
+                    self.assertLess(time.monotonic() - started, 1.0, "%s slow on %r" % (name, piece))
+
+    def test_text_of_2500_plain_characters_keeps_its_last_words(self):
+        text = ("plain " * 500)[:2486] + "the last words"
+        self.assertGreater(len(text), 2000)
+        self.assertTrue(mdtext.strip_marks(text).endswith("the last words"))
+
+    def test_single_marks_are_still_stripped(self):
+        self.assertEqual(mdtext.strip_marks("an _old_ and *new* word"), "an old and new word")
+
+
 class AdapterLinearTest(_Base):
     def test_docs_first_sentence_and_risky_400kb_under_one_second(self):
         for index, text in enumerate(_hostile()):

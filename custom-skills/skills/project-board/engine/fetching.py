@@ -2,7 +2,7 @@
 (guides/design.md, section 5). A failed or timed-out fetch marks the source "remote" as failed (20 s are
 its limit while the project has no page) and the next tries wait 5 minutes, 30 minutes, 2 hours, then every 6 hours, until one works. git keeps its
 default unpack limits; no repository filter or hook runs here, and no inherited GIT_* is kept."""
-import datetime, os, shutil, signal, subprocess, time
+import datetime, os, signal, subprocess
 
 from . import clock, gitrun, project as pj
 
@@ -89,83 +89,6 @@ def _cwd(project):
     return project.repo if project.repo and os.path.isdir(project.repo) else (project.common or project.repo or ".")
 
 
-def _tmp_names(common):
-    """The temporary names a fetch may leave: objects/pack/tmp_* and objects/incoming-*, objects/tmp_objdir-*."""
-    objects = os.path.join(common, "objects")
-    found = []
-    for folder, prefix in ((os.path.join(objects, "pack"), "tmp_"), (objects, "incoming-"), (objects, "tmp_objdir-")):
-        try:
-            found += [os.path.join(folder, name) for name in sorted(os.listdir(folder)) if name.startswith(prefix)]
-        except OSError:
-            continue
-    return sorted(set(found))
-
-
-def _open_paths():
-    """Every path a process of this computer holds open, read from /proc/*/fd."""
-    out = set()
-    try:
-        names = os.listdir("/proc")
-    except OSError:
-        return out
-    for name in names:
-        if not name.isdigit():
-            continue
-        folder = "/proc/%s/fd" % name
-        try:
-            fds = os.listdir(folder)
-        except OSError:
-            continue
-        for fd in fds:
-            try:
-                out.add(os.path.normpath(os.readlink(os.path.join(folder, fd))))
-            except OSError:
-                continue
-    return out
-
-
-def _last_written_before(path, ended):
-    """Was this name last written before our fetch ended? A later write belongs to someone else."""
-    try:
-        newest = os.lstat(path).st_mtime
-    except OSError:
-        return False
-    if os.path.isdir(path) and not os.path.islink(path):
-        try:
-            for name in os.listdir(path):
-                try:
-                    newest = max(newest, os.lstat(os.path.join(path, name)).st_mtime)
-                except OSError:
-                    continue
-        except OSError:
-            return False
-    return newest <= ended
-
-
-def _remove(path):
-    try:
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            os.unlink(path)
-    except OSError:
-        pass
-
-
-def _sweep(common, before, ended):
-    """After our own fetch failed or was killed, delete only the temporary names that are new since
-    the snapshot taken before it, were last written before it ended, and are open in no process."""
-    if not common or not os.path.isdir(common):
-        return
-    opens, known = _open_paths(), set(before)
-    for path in _tmp_names(common):
-        if path in known or not _last_written_before(path, ended):
-            continue
-        if any(target == path or target.startswith(path + os.sep) for target in opens):
-            continue
-        _remove(path)
-
-
 def _stop(proc, graceful=True):
     """A timed-out fetch ends: SIGTERM to its process group, three seconds, then SIGKILL to the group.
     A run that is only out of budget ends without the three seconds."""
@@ -209,10 +132,9 @@ def _why(text):
     return safe.no_login(line)[:200]
 
 
-def _fail(project, state, why, now_text, before, ended):
-    """One failure more: the temporary names of this fetch are swept, the source is marked failed
-    and the next try waits 5 minutes, 30 minutes, 2 hours, then every 6 hours."""
-    _sweep(project.common or _cwd(project), before, ended)
+def _fail(project, state, why, now_text):
+    """One failure more: the source is marked failed and the next try waits 5 minutes, 30 minutes, 2 hours, then
+    every 6 hours. Temporary files a killed fetch leaves are git's to clean: another git may be using them."""
     failures = int(state.get("failures") or 0) + 1
     since = state.get("since") if isinstance(state.get("since"), str) and state.get("since") else now_text
     delay = BACKOFF[min(failures - 1, len(BACKOFF) - 1)]
@@ -249,27 +171,25 @@ def run(project, settings, seconds):
         limit = min(own, max(0.05, float(seconds)))
     except (TypeError, ValueError):
         limit = own
-    before = _tmp_names(project.common or _cwd(project))
     try:
         proc = _start(project, remote, limit)
     except OSError as exc:
-        return _fail(project, state, str(exc), now, before, time.time())
+        return _fail(project, state, str(exc), now)
     try:
         _out, err = proc.communicate(timeout=limit)
-        code, ended = proc.returncode, time.time()
+        code = proc.returncode
     except subprocess.TimeoutExpired:
         _stop(proc, graceful=limit >= own)
         if limit < own:
             # out of budget, not a fetch failure: the next refresh tries again
-            _sweep(project.common or _cwd(project), before, time.time())
             if os.path.exists(json_path(project)):
                 values = _kept(project)
                 return _answer(project, values.get("ok") is not False, values.get("note"),
                                values.get("at") or now, write=False)
             return _answer(project, True, "", pj.now(), write=False)
-        return _fail(project, state, "the fetch did not finish in %d s" % own, pj.now(), before, time.time())
+        return _fail(project, state, "the fetch did not finish in %d s" % own, pj.now())
     if code == 0:
         pj.write_json(state_path(project), {"failures": 0, "since": None, "next": None, "why": None, "at": pj.now()})
         _mark(project)
         return _answer(project, True, "", pj.now())
-    return _fail(project, state, err, now, before, ended)
+    return _fail(project, state, err, now)

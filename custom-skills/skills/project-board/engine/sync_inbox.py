@@ -83,7 +83,8 @@ def _due(tries, key):
     now, moment = _parse(_now_text()), _parse(state.get("next"))
     if now is None or moment is None:
         return True
-    return now >= moment
+    ahead = (moment - now).total_seconds()
+    return not 0 < ahead <= SLOW_SECONDS  # further ahead than the longest wait: the clock jumped
 
 def _retry(tries, key):
     old = tries.get(key) if isinstance(tries.get(key), dict) else {}

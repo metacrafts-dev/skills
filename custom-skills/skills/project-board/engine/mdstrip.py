@@ -80,8 +80,11 @@ def strip_marks(text):
     s = _angles(s); s = _tags(s).replace("\x60", "")
     for pat in (r"\*\*\*(.+?)\*\*\*", r"\*\*(.+?)\*\*", r"__(.+?)__", r"~~(.+?)~~"):
         s = re.sub(pat, r"\1", s, flags=re.S)
-    s = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", r"\1", s, flags=re.S)
-    s = re.sub(r"(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)", r"\1", s, flags=re.S)
+    # the two single-mark patterns take quadratic time on texts like "_a _a _a ": they only run on a bounded head
+    head, tail = s[:2000], s[2000:]
+    head = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", r"\1", head, flags=re.S)
+    head = re.sub(r"(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)", r"\1", head, flags=re.S)
+    s = head + tail
     out = []
     for line in s.split("\n"):
         t = line.lstrip()

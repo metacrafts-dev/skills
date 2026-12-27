@@ -4,7 +4,7 @@ from unittest import mock
 
 from tests.base import BoardTest
 from tests.joined_base import read_assign
-from engine import cli, fetching, project, setup, store as store_mod, store_merge, sync
+from engine import cli, fetching, project, setup, store as store_mod, store_merge, sync, sync_inbox
 
 CANNOT = "needs you: the remote cannot be reached; a second record would appear"
 
@@ -85,7 +85,7 @@ class BrokenRemoteTest(BoardTest):
         fetching.run(found, {}, 90)
         self.assertEqual(project.read_json(fetching.state_path(found))["failures"], 2)
 
-    def test_a_failed_and_a_cut_off_fetch_sweep_the_git_folder(self):
+    def test_a_failed_and_a_cut_off_fetch_leave_the_files_of_git_alone(self):
         found = self.broken()
         left = os.path.join(found.common, "objects", "pack", "tmp_pack_left")
         os.makedirs(os.path.dirname(left), exist_ok=True)
@@ -101,7 +101,7 @@ class BrokenRemoteTest(BoardTest):
                 project.write_json(fetching.state_path(found), {})
                 with mock.patch.object(fetching, "_start", side_effect=start):
                     fetching.run(found, {}, seconds)
-                self.assertFalse(os.path.exists(left))
+                self.assertTrue(os.path.exists(left))
 
     def test_sync_all_records_the_tick_of_the_timer(self):
         found = self.broken()
@@ -167,6 +167,18 @@ class RemoteGoneTest(BoardTest):
             result = fetching.run(found, {}, 60)
         self.assertFalse(result["ok"], result)
         self.assertEqual(project.read_json(fetching.state_path(found))["failures"], 1)
+
+
+class SavedItemWaitTest(BoardTest):
+    def test_a_saved_item_waits_only_within_the_slow_window(self):
+        tries = {"k": {"n": 1, "next": moment(120)}}  # a normal retry wait: still due later, not now
+        self.assertFalse(sync_inbox._due(tries, "k"))
+        tries["k"]["next"] = moment(86400)  # the clock jumped
+        self.assertTrue(sync_inbox._due(tries, "k"))
+        tries["k"]["next"] = moment(-5)
+        self.assertTrue(sync_inbox._due(tries, "k"))
+        del tries["k"]["next"]
+        self.assertTrue(sync_inbox._due(tries, "k"))
 
 
 class LockedRefTest(BoardTest):
