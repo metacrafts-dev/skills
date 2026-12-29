@@ -53,11 +53,18 @@ build IO, its file share is 5–10× slower): `pcwork`/`boswork` sources+logs,
   sliders are Hyper-V-backend only). The VM memory cap is in
   `%USERPROFILE%\.wslconfig` (`memory=16GB`, `swap=8GB`, plus
   `autoMemoryReclaim=gradual`): a runaway test storm OOMs containers inside
-  the 16 GB VM instead of drowning Windows. The data disk
-  (`%LOCALAPPDATA%\Docker\vm-data\DockerDesktop.raw`) is **sparse** — apparent
-  ~476 GB is cosmetic; only used bytes consume C:. Watch **C: free space**
-  (`migrate.sh status`), and after big purges compact via Docker Desktop
-  (Troubleshoot → Clean/Purge) or `diskpart compact vdisk`.
+  the 16 GB VM instead of drowning Windows.
+- **Disk growth plateaus, no per-run pruning.** The live data disk is
+  `%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx` (the GUI's "disk image
+  location" points there). Per-run scratch ratchets it up only until the
+  first reuse: freed ext4 blocks serve the next run, so it grows to a
+  watermark (~steady + peak concurrent scratch) and hovers (~25 GB).
+  Build cache auto-GCs at 20 GB; `--rm` kills scratch; sweeps reap leaks.
+  If a freak event bloats it anyway: `docker system df`, prune the specific
+  thing, then `wsl --shutdown` + `diskpart compact vdisk` on that file.
+  A `vm-data\DockerDesktop.raw` appearing near ~476 GB would be the
+  docker-vmm engine's disk (a dead pre-sized sparse ghost from the aborted
+  first-run engine) — delete it, the WSL backend does not use it.
 - SDK bumps do NOT rebuild the image: update the `pctools` volume the old way
   (`pc-tools-setup.sh` pattern, run inside a `pctools`-mounted container).
 
