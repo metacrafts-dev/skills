@@ -49,10 +49,15 @@ build IO, its file share is 5–10× slower): `pcwork`/`boswork` sources+logs,
 - Metered internet on the PC: Docker Desktop **auto-update is off** — update it
   manually only on an unmetered connection. Images are pulled deliberately;
   the runner image is rebuilt only when its Dockerfile changes.
-- Memory and disk image are capped in Desktop settings (8 GB / 80 GB). The data
-  VHDX never shrinks by itself: after big purges compact via Docker Desktop
-  (Troubleshoot → Clean/Purge) or `wsl --shutdown` + `diskpart compact vdisk`
-  on the `docker_data.vhdx` under `%LOCALAPPDATA%\Docker\wsl`.
+- **No GUI caps exist on the WSL2 backend** (the "disk image size"/"memory"
+  sliders are Hyper-V-backend only). The VM memory cap is in
+  `%USERPROFILE%\.wslconfig` (`memory=16GB`, `swap=8GB`, plus
+  `autoMemoryReclaim=gradual`): a runaway test storm OOMs containers inside
+  the 16 GB VM instead of drowning Windows. The data disk
+  (`%LOCALAPPDATA%\Docker\vm-data\DockerDesktop.raw`) is **sparse** — apparent
+  ~476 GB is cosmetic; only used bytes consume C:. Watch **C: free space**
+  (`migrate.sh status`), and after big purges compact via Docker Desktop
+  (Troubleshoot → Clean/Purge) or `diskpart compact vdisk`.
 - SDK bumps do NOT rebuild the image: update the `pctools` volume the old way
   (`pc-tools-setup.sh` pattern, run inside a `pctools`-mounted container).
 

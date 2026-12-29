@@ -57,6 +57,9 @@ EOF
 configure) # Settings only exist after a first launch; Desktop 4.103 defaults to the docker-vmm engine (we force wsl);
   # and it MUST be started from the interactive session — a WMI/Start-Process launch from ssh dies with
   # "Secrets Engine: logon session does not exist or there is no credential set". Hence the scheduled task.
+  # On the WSL backend there are NO GUI caps (no "disk image size" / "memory" sliders — those are Hyper-V backend
+  # only): the disk (vm-data\DockerDesktop.raw) is sparse by construction (apparent ~476 GB, only used bytes on
+  # C:, watch C: free), and the VM memory cap lives in .wslconfig, written below.
   $R 'Set-Content C:\Users\mrt\start-dd.cmd "\"C:\Program Files\Docker\Docker\Docker Desktop.exe\""'
   $R 'schtasks /Create /F /TN "Start-Docker-Desktop" /TR C:\Users\mrt\start-dd.cmd /SC ONCE /ST 00:00 /RU mrt /IT' > /dev/null
   $R 'schtasks /Run /TN "Start-Docker-Desktop"' > /dev/null
@@ -68,15 +71,15 @@ configure) # Settings only exist after a first launch; Desktop 4.103 defaults to
       $s | Add-Member -Force NoteProperty IntegratedWslDistros @("Ubuntu");
       $s | Add-Member -Force NoteProperty AutoUpdate $false;
       $s | Add-Member -Force NoteProperty CheckForUpdates $false;
-      $s | Add-Member -Force NoteProperty MemoryMiB 16384;
-      $s | Add-Member -Force NoteProperty DataSize 80;
       $s | ConvertTo-Json -Depth 10 | Set-Content "$env:APPDATA\Docker\settings-store.json";
       "settings written"'
+  $R 'Set-Content "$env:USERPROFILE\.wslconfig" "[wsl2]`nmemory=16GB`nswap=8GB`n`n[experimental]`nautoMemoryReclaim=gradual"; .wslconfig written'
+  $R 'wsl --shutdown'
   $R 'schtasks /Run /TN "Start-Docker-Desktop"' > /dev/null
   # NOTE: always probe the engine as "docker.exe" — the owner's PowerShell profile defines a docker function that
   # bridges bare "docker" to the OLD WSL daemon (tcp://<wsl-ip>:2375), which silently answers engine checks.
   eval "$WAIT_ENGINE"
-  echo "verify in the Desktop GUI now: auto-update off, memory 16 GB, disk image 80 GB, WSL integration ON for Ubuntu"
+  U "info --format 'engine sees {{.MemTotal}} bytes / {{.NCPU}} cpus'   # expect ~16 GB"
   ;;
 volumes)
   for v in $vols; do U "volume create $v" > /dev/null; done; echo "volumes: $vols"

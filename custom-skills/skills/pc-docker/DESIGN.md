@@ -25,9 +25,12 @@ since). Metered internet on the PC: package re-downloads are expensive.
 
 ## What exists after this change
 
-- Docker Desktop (WSL2 backend) on the PC, auto-update **off**, memory and disk
-  image capped in settings. The Ubuntu distro is **unregistered** — its 77 GB
-  returns to C: instantly.
+- Docker Desktop (WSL2 backend) on the PC, auto-update **off**. No GUI caps
+  exist on this backend (those sliders are Hyper-V-only): the VM memory cap is
+  `%USERPROFILE%\.wslconfig` (`memory=16GB` — a runaway storm OOMs containers,
+  not Windows), and the data disk (`vm-data\DockerDesktop.raw`) is sparse by
+  construction — apparent ~476 GB is cosmetic, only used bytes consume C:.
+  The Ubuntu distro is **unregistered** — its 77 GB returns to C: instantly.
 - Every build/test on the PC is `docker run --rm` from `pc-run` / `pc-run-bos`
   (same CLI and behavior as today; only the backend changed). The git bundle
   streams over ssh stdin into the `pcgit`/`bosgit` volumes — **nothing touches
@@ -77,9 +80,10 @@ bare repos on first run.
 
 - **Hygiene, not a security boundary**: the mounted socket makes the runner
   root-equivalent on the daemon; the `rm` guard is a tripwire, not a wall.
-- The Desktop data VHDX also ratchets; estimated steady state **~12–16 GB**
-  (caches 8 + images 2.5 + repos/checkouts/logs 4), cap set in Desktop settings,
-  compact via Desktop UI / `diskpart` only after big purges.
+- The Desktop data disk also ratchets (it is sparse, so "size on disk" only
+  grows with real use); estimated steady state **~12–16 GB** (caches 8 + images
+  2.5 + repos/checkouts/logs 4), watched via C: free space, compacted via
+  Desktop UI / `diskpart` only after big purges.
 - First run after migration sends a full bundle (~100–300 MB over Tailscale)
   if a bare repo was not exported.
 - Never bind-mount C:\ for build IO (the Windows→VM file share is 5–10× slower);
