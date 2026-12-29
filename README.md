@@ -28,6 +28,7 @@ npx skills add metacrafts-dev/skills
 | [`orchestrate`](custom-skills/skills/orchestrate) | Multi-model delegate orchestration with lanes, relays and gates |
 | [`refine-and-execute-prompt`](custom-skills/skills/refine-and-execute-prompt) | Refine a prompt then decompose and execute it with verification |
 | [`connect-to-pc`](custom-skills/skills/connect-to-pc) | Connect to Mohamed's Windows PC over Tailscale SSH and repair the Browser MCP relay chain |
+| [`pc-docker`](custom-skills/skills/pc-docker) | Scoped, ephemeral Docker test runs on the PC — shared caches in volumes, cold builds, auto-purged scratch |
 | [`project-board`](custom-skills/skills/project-board) | One live page per project: decisions that need you, what is happening, the roadmap, documents and a runbook |
 
 ## Adding a skill

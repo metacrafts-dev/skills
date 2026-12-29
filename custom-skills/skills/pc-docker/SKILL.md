@@ -1,0 +1,76 @@
+---
+name: pc-docker
+description: Builds and tests run on Mohamed's PC in scoped, ephemeral Docker containers (Docker Desktop) — shared NuGet/pnpm/pip caches, cold builds, auto-purged scratch. Use when any build, test or gate must run on the PC, when pc-run or pc-run-bos misbehave, or when the PC's Docker Desktop needs care (engine dead, disk cap, compaction). Never run anything bare in WSL.
+---
+
+# pc-docker — scoped, ephemeral runs on the PC
+
+The PC (Windows, over Tailscale, `ssh pc`) no longer has a WSL Ubuntu distro; it
+was unregistered 2026-12-29 after `~/zooland-build` + `~/bos-build` bloated its
+ext4.vhdx to 77+ GB and jammed the machine. Every build or test on the PC runs in
+a throwaway container under Docker Desktop. Why and what moved where: read
+[`DESIGN.md`](DESIGN.md) once before changing anything here.
+
+## The commands (same CLI as the old bare-WSL scripts)
+
+```bash
+# zooland trees (base origin/main, 45 min):
+/root/.cache/tmp/bos-delegate/pc/pc-run <worktree> <log-name> '<command>'
+# Business OS trees (base origin/dev, 90 min, PC_ALONE=1 for full runs, PC_LOG=<file> brings the log back):
+/root/.cache/tmp/bos-delegate/pc/pc-run-bos <worktree> <log-name> '<command>'
+```
+
+Source of truth for both scripts + `migrate.sh` + `Dockerfile`: this folder
+(`custom-skills/skills/pc-docker/`). After editing them, copy to
+`/root/.cache/tmp/bos-delegate/pc/` (the runtime dir the orchestrators reference)
+and keep the two copies identical.
+
+## What a run may touch
+
+A run can only write: its own container scratch (purged at exit — cold builds),
+the checkout under `pcwork`/`boswork`, and the logs. Nothing touches C:\ — the
+git bundle streams over ssh stdin into the repo volumes. Caches and tools are
+shared volumes — the scripts refuse commands that `rm`, `sudo`, or `docker
+prune` them, or that touch another tree's checkout (the run's own `/z/<tree>`
+is the only carve-out; both scripts now have the guard, a delta from the old
+bare pc-run). Testcontainers siblings are reaped after every run once all other
+runs have ended (`TESTCONTAINERS_RYUK_DISABLED=true` is set, so the sweep is
+the janitor; it also deletes streamed bundles older than 12 h).
+
+Volumes (all inside the Docker Desktop disk image — never bind-mount C:\ for
+build IO, its file share is 5–10× slower): `pcwork`/`boswork` sources+logs,
+`pcgit`/`bosgit` bare repos + `refs/sent` (incremental bundles), `pccache-nuget`,
+`pccache-pnpm`, `pccache-pip`, `pctools`/`pctoolsbos` (ro), `pclocks` (6 slots).
+
+## Invariants
+
+- Never bare WSL, never a persistent container: a run is `docker run --rm`, one
+  command, container dies with its scratch.
+- Metered internet on the PC: Docker Desktop **auto-update is off** — update it
+  manually only on an unmetered connection. Images are pulled deliberately;
+  the runner image is rebuilt only when its Dockerfile changes.
+- Memory and disk image are capped in Desktop settings (8 GB / 80 GB). The data
+  VHDX never shrinks by itself: after big purges compact via Docker Desktop
+  (Troubleshoot → Clean/Purge) or `wsl --shutdown` + `diskpart compact vdisk`
+  on the `docker_data.vhdx` under `%LOCALAPPDATA%\Docker\wsl`.
+- SDK bumps do NOT rebuild the image: update the `pctools` volume the old way
+  (`pc-tools-setup.sh` pattern, run inside a `pctools`-mounted container).
+
+## Repair
+
+- Engine dead (`docker.exe --context desktop-linux version` fails): restart via the
+  interactive scheduled task — a WMI/Start-Process launch from ssh crashes the backend
+  ("Secrets Engine: logon session does not exist"):
+  `ssh pc 'schtasks /Run /TN "Start-Docker-Desktop"'` then wait ~1 min.
+  Always probe with `docker.exe`, never bare `docker`: the owner's PowerShell profile
+  has a `docker` function bridging to the retired WSL daemon, which false-answers.
+  The same session rule hit `docker build` over ssh — use the credential-free config
+  (see migrate.sh `build` step) for any build from a session.
+- Read a full run log: `ssh pc 'docker run --rm -v pcwork:/z pc-runner bash -lc "tail -50 /z/logs/<name>.log"'`
+  (use `boswork` for BOS).
+- Stuck run: `ssh pc 'docker ps'` then `docker stop <name>`; the wrapper's
+  timeout (45/90 min) reclaims the slot itself.
+- Testcontainers can't reach postgres from inside the runner: check
+  `TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal` is set (it is, by the
+  scripts) and the socket is mounted; fallback in DESIGN.md ("riskiest
+  integration point").
