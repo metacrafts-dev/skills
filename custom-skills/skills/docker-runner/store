@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# store [--host pc|vps] where | measure | clear <target...> [--yes] [--dry-run]
+# store [--host pc|vps] where | measure | clear <target...> [--yes] [--dry-run] | migrate [--dry-run] [--yes] [--drop-legacy]
 # Points at, measures and clears the runner's shared storage on ONE host: docker volumes (caches, toolchains, checkouts, logs,
 # locks, bare repos), the build cache and images. It only ever touches docker objects on that host, never C: on the PC.
+# Volumes carry generic names (dr-<lane>-*, dr-cache-*, dr-locks). A host that still has the old pc*/bos* volume and not the
+# new one keeps using the old one; "migrate" copies old -> new when you want the data moved (needs free space, no active run).
 # Targets: nuget pnpm pnpm-meta pip go (or "caches" for all five), work, locks, build, images, images-all, git, tools, all.
 # "all" = caches + work + locks + build + images (dangling only). git, tools and images-all must be named on purpose:
 # they force a full re-bundle, a full toolchain re-download, or the removal of every image this host does not run.
 set -euo pipefail
-HOST=${DR_HOST:-pc}; CMD=""; DRY=0; YES=0; TARGETS=()
+HOST=${DR_HOST:-pc}; CMD=""; DRY=0; YES=0; DROP=0; TARGETS=()
 while [ $# -gt 0 ]; do
   case $1 in
     --host) HOST=$2; shift 2;;
     --host=*) HOST=${1#--host=}; shift;;
     --dry-run|-n) DRY=1; shift;;
     --yes|-y) YES=1; shift;;
+    --drop-legacy) DROP=1; shift;;
     -h|--help) CMD=help; shift;;
-    where|measure|clear) [ -n "$CMD" ] || CMD=$1; shift;;
+    where|measure|clear|migrate) [ -n "$CMD" ] || CMD=$1; shift;;
     *) TARGETS+=("$1"); shift;;
   esac
 done
@@ -25,23 +28,27 @@ case $HOST in
 esac
 dr() { if [ -n "$R" ]; then $R "$1"; else bash -lc "$1"; fi; }
 
-# volume | target | what it holds | where a run mounts it
-VOLS=(
-  "pccache-nuget|nuget|NuGet packages (NUGET_PACKAGES)|/nuget"
-  "pccache-pnpm|pnpm|pnpm content-addressable store|/pnpm-store"
-  "pccache-pnpm-meta|pnpm-meta|pnpm registry metadata|/root/.cache/pnpm"
-  "pccache-pip|pip|pip cache (PIP_CACHE_DIR)|/pip-cache"
-  "pccache-go|go|Go module cache (GOMODCACHE)|/root/go/pkg/mod"
-  "pctools|tools|zooland toolchain (read-only)|/tools"
-  "pctoolsbos|tools|Business OS toolchain + gate tools (read-only)|/bos"
-  "pclocks|locks|six run slots + per-tree locks|/locks"
-  "pcwork|work|zooland checkouts + logs|/z"
-  "boswork|work|Business OS checkouts + logs|/z"
-  "pcgit|git|zooland bare repo + refs/sent|/git"
-  "bosgit|git|Business OS bare repo + refs/sent|/git"
+# new name | legacy name | target | what it holds | where a run mounts it
+ROWS=(
+  "dr-zooland-work|pcwork|work|zooland checkouts + logs|/z"
+  "dr-bos-work|boswork|work|Business OS checkouts + logs|/z"
+  "dr-zooland-git|pcgit|git|zooland bare repo + refs/sent|/git"
+  "dr-bos-git|bosgit|git|Business OS bare repo + refs/sent|/git"
+  "dr-zooland-tools|pctools|tools|zooland toolchain (read-only)|/tools"
+  "dr-bos-tools|pctoolsbos|tools|Business OS toolchain + gate tools (read-only)|/bos"
+  "dr-cache-nuget|pccache-nuget|nuget|NuGet packages (NUGET_PACKAGES)|/nuget"
+  "dr-cache-pnpm|pccache-pnpm|pnpm|pnpm content-addressable store|/pnpm-store"
+  "dr-cache-pnpm-meta|pccache-pnpm-meta|pnpm-meta|pnpm registry metadata|/root/.cache/pnpm"
+  "dr-cache-pip|pccache-pip|pip|pip cache (PIP_CACHE_DIR)|/pip-cache"
+  "dr-cache-go|pccache-go|go|Go module cache (GOMODCACHE)|/root/go/pkg/mod"
+  "dr-locks|pclocks|locks|six run slots + per-lane locks|/locks"
 )
 HAVE=$(dr "$DOCK volume ls -q" 2>/dev/null | tr -d '\r' || true)
 exists() { grep -qx "$1" <<<"$HAVE"; }
+use() { if exists "$1"; then echo "$1"; elif [ -n "${2:-}" ] && exists "$2"; then echo "$2"; else echo "$1"; fi; }
+IMGS=$(dr "$DOCK image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | tr -d '\r' || true)
+IMAGE=$(grep -qx "docker-runner:latest" <<<"$IMGS" && echo docker-runner || echo pc-runner)
+busy() { dr "$DOCK ps --format '{{.Names}} {{.Image}}'" 2>/dev/null | tr -d '\r' | grep -E 'docker-runner|pc-runner|^dr-' || true; }
 data_disk() {
   if [ "$HOST" = vps ]; then dr "$DOCK info --format '{{.DockerRootDir}}'" 2>/dev/null || echo "unknown"; else
     echo '%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx'
@@ -56,23 +63,24 @@ case "${CMD:-help}" in
 where)
   echo "host:        $HOST ($DOCK)"
   echo "docker data: $(data_disk)"
+  echo "image:       $IMAGE"
   echo "runtime dir: /root/.cache/tmp/bos-delegate/docker-runner"
   echo "skill dir:   $(cd "$(dirname "$0")" && pwd)"
   echo
-  printf '%-18s %-10s %-38s %-22s %s\n' VOLUME TARGET HOLDS MOUNTED-AT PRESENT
-  for row in "${VOLS[@]}"; do
-    IFS='|' read -r v t what at <<<"$row"
-    printf '%-18s %-10s %-38s %-22s %s\n' "$v" "$t" "$what" "$at" "$(exists "$v" && echo yes || echo no)"
+  printf '%-20s %-16s %-16s %-10s %-40s %s\n' VOLUME LEGACY IN-USE TARGET HOLDS MOUNTED-AT
+  for row in "${ROWS[@]}"; do
+    IFS='|' read -r n l t what at <<<"$row"
+    printf '%-20s %-16s %-16s %-10s %-40s %s\n' "$n" "$l" "$(use "$n" "$l")" "$t" "$what" "$at"
   done
   ;;
 measure)
   echo "=== docker system df ($HOST) ==="; dr "$DOCK system df" | tr -d '\r'
   echo; echo "=== per-volume size (read-only mount) ==="
-  if dr "$DOCK image inspect pc-runner" >/dev/null 2>&1; then
-    M=""; for row in "${VOLS[@]}"; do v=${row%%|*}; exists "$v" && M="$M -v $v:/v/$v:ro"; done
-    [ -n "$M" ] && dr "$DOCK run --rm $M pc-runner bash -lc 'du -sh /v/*'" | tr -d '\r' || echo "no volumes yet"
+  if dr "$DOCK image inspect $IMAGE" >/dev/null 2>&1; then
+    M=""; for row in "${ROWS[@]}"; do IFS='|' read -r n l _ _ <<<"$row"; u=$(use "$n" "$l"); exists "$u" && M="$M -v $u:/v/$u:ro"; done
+    [ -n "$M" ] && dr "$DOCK run --rm $M $IMAGE bash -lc 'du -sh /v/*'" | tr -d '\r' || echo "no volumes yet"
   else
-    echo "pc-runner image is not on $HOST — per-volume sizes unavailable (run 'store where' for the layout)"
+    echo "$IMAGE image is not on $HOST — per-volume sizes unavailable (run 'store where' for the layout)"
   fi
   echo; echo "=== free space ==="
   if [ "$HOST" = vps ]; then dr "df -h \$(docker info --format '{{.DockerRootDir}}') | tail -1" | tr -d '\r'
@@ -83,43 +91,69 @@ clear)
   VLIST=(); BUILD=0; IMAGES=0
   for t in "${TARGETS[@]}"; do
     case $t in
-      nuget|pnpm|pnpm-meta|pip|go) for row in "${VOLS[@]}"; do IFS='|' read -r v tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$v"); done;;
-      caches) for row in "${VOLS[@]}"; do IFS='|' read -r v tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go) VLIST+=("$v");; esac; done;;
-      work|locks|git|tools) for row in "${VOLS[@]}"; do IFS='|' read -r v tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$v"); done;;
+      nuget|pnpm|pnpm-meta|pip|go) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$n|$l"); done;;
+      caches) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go) VLIST+=("$n|$l");; esac; done;;
+      work|locks|git|tools) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$n|$l"); done;;
       build) BUILD=1;;
       images) IMAGES=1;;
       images-all) IMAGES=2;;
-      all) for row in "${VOLS[@]}"; do IFS='|' read -r v tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go|work|locks) VLIST+=("$v");; esac; done; BUILD=1; IMAGES=1;;
+      all) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go|work|locks) VLIST+=("$n|$l");; esac; done; BUILD=1; IMAGES=1;;
       *) echo "store clear: unknown target '$t'" >&2; usage >&2; exit 2;;
     esac
   done
-  BUSY=$(dr "$DOCK ps --format '{{.Names}} {{.Image}}'" 2>/dev/null | tr -d '\r' | grep -E 'pc-runner|^dr-' || true)
+  BUSY=$(busy)
   if [ -n "$BUSY" ] && [ "$YES" != force ]; then
     echo "store clear: a run is active on $HOST — refusing:" >&2; echo "$BUSY" >&2
     echo "wait for it to end (or pass --force to clear anyway)" >&2; exit 3
   fi
   echo "host: $HOST"
-  for v in "${VLIST[@]}"; do exists "$v" && echo "  volume  $v" || echo "  volume  $v (absent, nothing to do)"; done
+  for pair in "${VLIST[@]}"; do IFS='|' read -r n l <<<"$pair"; u=$(use "$n" "$l")
+    if exists "$u"; then [ "$u" = "$n" ] && echo "  volume  $u" || echo "  volume  $u (legacy name of $n)"; else echo "  volume  $u (absent, nothing to do)"; fi
+    [ "$u" = "$n" ] && exists "$l" && echo "          note: legacy $l also exists and is left alone"
+  done
   [ $BUILD = 1 ] && echo "  build   docker builder prune -af"
   [ $IMAGES = 1 ] && echo "  images  dangling images only (docker image prune -f)"
   if [ $IMAGES = 2 ]; then
-    echo "  images  every image except pc-runner (kept: the runner cannot start without it)"
-    dr "$DOCK image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | tr -d '\r' | grep -v '^pc-runner:' | sed 's/^/          /'
+    echo "  images  every image except $IMAGE (kept: the runner cannot start without it)"
+    dr "$DOCK image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | tr -d '\r' | grep -v "^$IMAGE:" | sed 's/^/          /'
   fi
   if [ $DRY = 1 ]; then echo "dry run: nothing was deleted"; exit 0; fi
   [ $YES = 1 ] || { echo "store clear: re-run with --yes to delete (or --dry-run to see this plan only)" >&2; exit 2; }
-  for v in "${VLIST[@]}"; do
-    exists "$v" || continue
-    if dr "$DOCK volume rm $v" >/dev/null 2>&1; then echo "removed volume $v"; else echo "could not remove $v (still referenced by a container?)" >&2; fi
+  for pair in "${VLIST[@]}"; do IFS='|' read -r n l <<<"$pair"; u=$(use "$n" "$l")
+    exists "$u" || continue
+    if dr "$DOCK volume rm $u" >/dev/null 2>&1; then echo "removed volume $u"; else echo "could not remove $u (still referenced by a container?)" >&2; fi
   done
   [ $BUILD = 1 ] && { dr "$DOCK builder prune -af" 2>&1 | tr -d '\r' | tail -2; echo "pruned build cache"; }
   if [ $IMAGES = 1 ]; then dr "$DOCK image prune -f" 2>&1 | tr -d '\r' | tail -2; echo "pruned dangling images"; fi
   if [ $IMAGES = 2 ]; then
-    for img in $(dr "$DOCK image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | tr -d '\r' | grep -v '^pc-runner:'); do
+    for img in $(dr "$DOCK image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | tr -d '\r' | grep -v "^$IMAGE:"); do
       dr "$DOCK image rm $img" >/dev/null 2>&1 && echo "removed image $img" || echo "kept $img (in use)"
     done
   fi
   echo "done. Whatever you cleared is re-downloaded or re-created on the next run (metered data on the PC)."
+  ;;
+migrate)
+  PLAN=(); for row in "${ROWS[@]}"; do IFS='|' read -r n l _ _ _ <<<"$row"; exists "$l" && ! exists "$n" && PLAN+=("$l|$n"); done
+  [ ${#PLAN[@]} -gt 0 ] || { echo "store migrate: nothing to do — every legacy volume already has its dr-* name (or is absent)"; exit 0; }
+  BUSY=$(busy)
+  if [ -n "$BUSY" ] && [ "$YES" != force ]; then
+    echo "store migrate: a run is active on $HOST — refusing:" >&2; echo "$BUSY" >&2
+    echo "wait for it to end (or pass --force to copy anyway)" >&2; exit 3
+  fi
+  echo "host: $HOST — copying legacy volumes to their dr-* names (the old volumes stay until you drop them)"
+  for pair in "${PLAN[@]}"; do IFS='|' read -r l n <<<"$pair"; echo "  $l -> $n"; done
+  [ $DROP = 1 ] && echo "  --drop-legacy: the legacy volumes are removed after a successful copy"
+  if [ $DRY = 1 ]; then echo "dry run: nothing was copied"; exit 0; fi
+  [ $YES = 1 ] || { echo "store migrate: re-run with --yes to copy (or --dry-run to see this plan only)" >&2; exit 2; }
+  for pair in "${PLAN[@]}"; do IFS='|' read -r l n <<<"$pair"
+    dr "$DOCK volume create $n" >/dev/null || { echo "could not create $n" >&2; continue; }
+    if dr "$DOCK run --rm -v $l:/from:ro -v $n:/to $IMAGE bash -lc 'cp -a /from/. /to/'"; then
+      S=$(dr "$DOCK run --rm -v $n:/to:ro $IMAGE bash -lc 'du -sh /to'" | tr -d '\r' | cut -f1)
+      echo "copied $l -> $n ($S)"
+      [ $DROP = 1 ] && { dr "$DOCK volume rm $l" >/dev/null 2>&1 && echo "removed legacy $l" || echo "could not remove legacy $l" >&2; }
+    else echo "copy $l -> $n FAILED; the legacy volume is untouched" >&2; fi
+  done
+  echo "done. New runs use the dr-* names from now on."
   ;;
 help|*) usage;;
 esac
