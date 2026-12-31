@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# tools-setup [--host pc|vps] [--dry-run]: fill the toolchain volumes pctools (/tools) and pctoolsbos (/bos/toolchain)
+# on ONE host, inside the runner image (curl, tar, xz and libicu are already there, so the PC and the VPS behave the same).
+# .NET 10.0.115, Node 22.23.5, pnpm 12.4.2 — the versions the PC volumes carry (checked 2026-12-31).
+# The download happens once, into pctools; pctoolsbos/toolchain is a copy of it, so a host needs ~0.9 GB, not ~1.8 GB.
+# Safe to repeat: an existing toolchain is left alone. It never touches the host filesystem and never touches a run.
+# The Business OS gate tools (/bos/tools: dotnet-ef, heavy, squawk) are project artifacts, not downloads — copy them
+# from the host that has them (see SKILL.md) instead of expecting this script to fetch them.
+set -euo pipefail
+HOST=${DR_HOST:-pc}; DRY=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    --host) HOST=$2; shift 2;; --host=*) HOST=${1#--host=}; shift;;
+    --dry-run|-n) DRY=1; shift;;
+    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+    *) echo "tools-setup: unknown argument '$1'" >&2; exit 2;;
+  esac
+done
+case $HOST in
+  pc)  R="ssh -o BatchMode=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=6 pc"; DOCK="docker.exe --context desktop-linux"; XHOST="";;
+  # The VPS bridge has no DNS (Tailscale resolver): download on the host network.
+  vps) R=""; DOCK="docker"; XHOST="--network host";;
+  *) echo "tools-setup: --host must be pc or vps" >&2; exit 2;;
+esac
+dr() { if [ -n "$R" ]; then $R "$1"; else bash -lc "$1"; fi; }
+TOOLS_VOL=pctools; BOS_VOL=pctoolsbos
+
+P=$(cat <<'E2'
+set -e
+T=/tools; DOTNET=10.0.115; NODE=v22.23.5; PNPM=12.4.2
+if [ -x $T/dotnet/dotnet ] && [ -x $T/node/bin/node ] && [ -e $T/bin/pnpm ]; then echo "toolchain already present in $T"; else
+  mkdir -p $T/dotnet $T/node $T/bin
+  if [ ! -x $T/dotnet/dotnet ]; then
+    echo "downloading dotnet-sdk-$DOTNET"
+    curl -fsSL -m 1800 "https://builds.dotnet.microsoft.com/dotnet/Sdk/$DOTNET/dotnet-sdk-$DOTNET-linux-x64.tar.gz" | tar -xz -C $T/dotnet
+  fi
+  if [ ! -x $T/node/bin/node ]; then
+    echo "downloading node-$NODE"
+    F=node-$NODE-linux-x64.tar.xz
+    curl -fsSL -m 900 -o /tmp/$F "https://nodejs.org/dist/$NODE/$F"
+    ( cd /tmp && curl -fsSL -m 60 "https://nodejs.org/dist/$NODE/SHASUMS256.txt" | grep " $F\$" | sha256sum -c - )
+    tar -xJf /tmp/$F -C $T/node --strip-components 1
+  fi
+  if [ ! -e $T/bin/pnpm ]; then
+    echo "installing pnpm@$PNPM"
+    PATH=$T/node/bin:/usr/bin:/bin npm install --silent --prefix $T/pnpm pnpm@$PNPM
+    ln -s ../pnpm/node_modules/.bin/pnpm $T/bin/pnpm
+  fi
+fi
+export DOTNET_ROOT=$T/dotnet PATH=$T/bin:$T/dotnet:$T/node/bin:/usr/bin:/bin
+echo "tools: dotnet $(dotnet --version), node $(node --version), pnpm $(pnpm --version)"
+if [ -d /bos ]; then
+  if [ -x /bos/toolchain/dotnet/dotnet ]; then echo "toolchain already present in /bos/toolchain"; else
+    mkdir -p /bos/toolchain; cp -a $T/. /bos/toolchain/
+    echo "copied the toolchain into /bos/toolchain"
+  fi
+  export DOTNET_ROOT=/bos/toolchain/dotnet PATH=/bos/toolchain/dotnet:/bos/toolchain/node/bin:/bos/toolchain/bin:/usr/bin:/bin
+  echo "bos:   dotnet $(dotnet --version), node $(node --version), pnpm $(pnpm --version)"
+fi
+E2
+)
+PB=$(printf %s "$P" | base64 -w0)
+if [ $DRY = 1 ]; then
+  echo "host: $HOST ($DOCK)"; echo "would fill volumes: $TOOLS_VOL (/tools), $BOS_VOL (/bos/toolchain)"
+  dr "$DOCK volume ls -q" | tr -d '\r' | grep -xE "$TOOLS_VOL|$BOS_VOL" | sed 's/^/  present: /' || true
+  echo "dry run: nothing downloaded"; exit 0
+fi
+dr "$DOCK run --rm $XHOST -v $TOOLS_VOL:/tools -v $BOS_VOL:/bos pc-runner bash -lc 'echo $PB | base64 -d | bash'"

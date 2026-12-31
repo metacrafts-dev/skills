@@ -9,13 +9,16 @@ set -euo pipefail
 HOST=${DR_HOST:-pc}
 while [ $# -gt 0 ]; do case $1 in --host) HOST=$2; shift 2;; --host=*) HOST=${1#--host=}; shift;; *) break;; esac; done
 case $HOST in
-  pc)  R="ssh -o BatchMode=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=6 pc"; DOCK="docker.exe --context desktop-linux"; XHOST="";;
+  pc)  R="ssh -o BatchMode=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=6 pc"; DOCK="docker.exe --context desktop-linux"; XHOST=""; SWEEP=1;;
   # On the VPS the host resolver is Tailscale's (100.100.100.100), unreachable from the docker bridge, so containers there have
   # no DNS: run them on the host network and point host.docker.internal at loopback for Testcontainers siblings.
-  vps) R=""; DOCK="docker"; XHOST="--network host --add-host host.docker.internal:127.0.0.1";;
+  # The Testcontainers sweep is OFF there: the VPS is a shared live host and a label-wide sweep would delete another party's
+  # running sibling (seen 2026-12-31: a live timescale sibling labelled org.testcontainers=true). DR_SWEEP=1 forces it back on.
+  vps) R=""; DOCK="docker"; XHOST="--network host --add-host host.docker.internal:127.0.0.1"; SWEEP=0;;
   *) echo "run: --host must be pc or vps" >&2; exit 2;;
 esac
 # One transport for both hosts: the command string goes over ssh to the PC, or into a local login shell on the VPS.
+SWEEP=${DR_SWEEP:-$SWEEP}
 dr() { if [ -n "$R" ]; then $R "$1"; else bash -lc "$1"; fi; }
 # A run deletes nothing outside its own tree, never uses sudo and never prunes docker: caches are shared volumes. (2026-12-27: a worker
 # once removed another project's folder on the PC.) The own checkout /z/$N is carved out first; shortcut: catches plain spellings only.
@@ -25,6 +28,15 @@ P=" $CMD "; for e in $(grep -oE '[A-Za-z0-9+/]{40,}={0,2}' <<<"$CMD"); do P+=$'\
 # carve out the run's own checkout /z/$N (whole token only, so /z/$N-evil is still caught)
 P=" ${P//\/z\/$N\//\/own-tree\/} "; P=${P// \/z\/$N / /own-tree }
 if chk "$P"; then echo "run: refused. The run must not touch shared volumes or another tree's checkout. Report what should go; the orchestrator removes it." >&2; exit 3; fi
+# An untracked directory that git does not ignore (a stray worktree copy, a build output) is bundled whole: business-os
+# carried a 14 GB one on 2026-12-31. Refuse instead of streaming it; DR_MAX_UNTRACKED_MB raises the limit.
+MAXU=${DR_MAX_UNTRACKED_MB:-1024}
+U=$(cd "$WT" && git ls-files -o --exclude-standard -z | xargs -0 -r du -sm 2>/dev/null | awk '{s+=$1} END{print s+0}' || true); U=${U:-0}
+if [ "$U" -gt "$MAXU" ]; then
+  echo "run: refused. Untracked, non-ignored files in $WT total ${U} MB (limit ${MAXU} MB) — they would be bundled and run as part of the tree." >&2
+  ( cd "$WT" && git ls-files -o --exclude-standard -z | xargs -0 -r du -sm 2>/dev/null | sort -rn | head -5 | sed 's/^/  /' ) >&2
+  echo "  ignore them, clean them, or set DR_MAX_UNTRACKED_MB." >&2; exit 3
+fi
 cd "$WT"; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cp "$(git rev-parse --git-path index)" "$T/index"; export GIT_INDEX_FILE=$T/index
 git add -A; TREE=$(git write-tree); unset GIT_INDEX_FILE
@@ -41,7 +53,7 @@ if git bundle create -q "$T/$B" refs/pcsnap/$N refs/pcsnap/$N-base "${NOT[@]}" 2
 else grep -q "empty bundle" "$T/err" || { cat "$T/err"; exit 1; }; B=; fi
 CB=$(printf %s "$CMD" | base64 -w0)
 RP=$(cat <<E2
-set -e; Z=/z; G=/git/repo.git; mkdir -p \$Z/logs
+set -e; SW=$SWEEP; Z=/z; G=/git/repo.git; mkdir -p \$Z/logs
 exec 9>/locks/$N.lock; flock 9
 [ -d \$G ] || git init -q --bare \$G
 if [ -n "$B" ]; then git -C \$G fetch -q /git/$B "+refs/pcsnap/*:refs/pcsnap/*"; rm -f /git/$B; fi
@@ -60,9 +72,13 @@ echo $CB | base64 -d > \$Z/logs/$LOG.cmd; set +e; timeout -k 20 2700 bash \$Z/lo
 # Reap leaked Testcontainers siblings (Ryuk is disabled) once every other run has ended; a run arriving meanwhile waits on the
 # shared lock, so its postgres is never killed. A 60s wait only: skip the sweep when others are still busy.
 if flock -x -w 60 7; then
-  docker ps -aq --filter label=org.testcontainers=true | xargs -r docker rm -fv > /dev/null 2>&1 || true
-  docker volume ls -q --filter label=org.testcontainers=true | xargs -r docker volume rm > /dev/null 2>&1 || true
   find /git -maxdepth 1 -name '*.bundle' -mmin +720 -delete 2>/dev/null || true
+  # Only where this runner owns the siblings (the PC). On a shared host the same label-wide sweep would delete another
+  # party's live container, so it stays off there.
+  if [ "\$SW" = 1 ]; then
+    docker ps -aq --filter label=org.testcontainers=true | xargs -r docker rm -fv > /dev/null 2>&1 || true
+    docker volume ls -q --filter label=org.testcontainers=true | xargs -r docker volume rm > /dev/null 2>&1 || true
+  fi
 fi
 exec 7>&-
 echo "pc exit \$X"; grep -aE "^  Failed |Failed!|Passed!|error|^listed|^FAILED|^# (tests|pass|fail|skipped)|^not ok" \$Z/logs/$LOG.log | cut -c1-260 | sort -u | head -40; [ \$X = 0 ] || tail -n 30 \$Z/logs/$LOG.log | cut -c1-260; exit \$X

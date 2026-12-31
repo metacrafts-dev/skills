@@ -31,8 +31,9 @@ Known gaps (checked 2026-12-31) — report them, don't paper over them:
 - **Playwright browsers**: cached nowhere, so every web gate re-downloads Chromium (and
   the `--with-deps` apt packages) into container scratch.
 - **apt**: no apt cache volume, so any `apt-get` inside a run re-downloads its lists.
-- **VPS toolchains**: `pctools`/`pctoolsbos` are not provisioned on the VPS; only the
-  transport, the runner image and the caches work there.
+- **VPS gate tools**: `pctools`/`pctoolsbos` are provisioned on the VPS (2026-12-31,
+  `tools-setup`), but `/bos/tools` (`dotnet-ef`, `heavy`, `squawk`) are project artifacts copied
+  from the PC volume, not downloads — re-copy them if the PC's change.
 
 ## The commands
 
@@ -43,12 +44,21 @@ Known gaps (checked 2026-12-31) — report them, don't paper over them:
 /root/.cache/tmp/bos-delegate/docker-runner/run-bos [--host pc|vps] <worktree> <log-name> '<command>'
 # storage on demand — only docker objects on the chosen host, never C: on the PC:
 /root/.cache/tmp/bos-delegate/docker-runner/store [--host pc|vps] where | measure | clear <targets> [--dry-run] [--yes]
+# toolchain volumes (pctools / pctoolsbos) on a host that lacks them — idempotent, ~0.9 GB once:
+/root/.cache/tmp/bos-delegate/docker-runner/tools-setup [--host pc|vps] [--dry-run]
 ```
 
 `--host` defaults to `pc`; `DR_HOST=vps` does the same. On the VPS the runner uses the local
 daemon and `--network host` (see VPS notes). `store clear` refuses while a run is active.
 
-Source of truth for `run`, `run-bos`, `store`, `migrate.sh` and `Dockerfile`: this folder
+Two guards run before anything is bundled. **Bundle size**: a tree whose untracked,
+non-ignored files exceed 1 GB is refused (`DR_MAX_UNTRACKED_MB` raises it) — an unignored stray
+worktree copy would otherwise be streamed whole (business-os carried a 13.7 GB one on 2026-12-31).
+**Sweep**: the Testcontainers sibling sweep is on for the PC and **off for the VPS** (`DR_SWEEP=1`
+forces it): the VPS is a shared live host, and a label-wide sweep there deletes another party's
+running `org.testcontainers` container.
+
+Source of truth for `run`, `run-bos`, `store`, `tools-setup`, `migrate.sh` and `Dockerfile`: this folder
 (`custom-skills/skills/docker-runner/`). After editing them, copy to
 `/root/.cache/tmp/bos-delegate/docker-runner/` (the runtime dir the orchestrators reference)
 and keep the two copies identical. The old paths `.../pc/pc-run` and `.../pc/pc-run-bos` are
@@ -110,8 +120,12 @@ and free space.
   reach, so bridge containers have **no DNS** there. Runs therefore use `--network host`
   (plus `--add-host host.docker.internal:127.0.0.1` for Testcontainers siblings). Build the
   image the same way: `docker build --network host -t pc-runner - < Dockerfile`.
-- The runner image is built on the VPS; `pctools`/`pctoolsbos` are not provisioned there yet,
-  so only runs that need no toolchain work (see the standing order).
+- The runner image is built on the VPS; `pctools`/`pctoolsbos` are provisioned there with
+  `tools-setup --host vps` (the download happens once, `pctoolsbos/toolchain` is a copy of `pctools`).
+  `/bos/tools` was copied from the PC volume (24 MB over Tailscale) because it is not downloadable.
+- Verified on the VPS on 2026-12-31: a zooland scoped web gate (`pnpm install --frozen-lockfile` +
+  `node scripts/test-affected.mjs --base origin/main`, 52 tests, exit 0) and the Business OS gate stages
+  (`dotnet build BusinessOS.slnx -warnaserror` + schema fixtures with no drift, exit 0).
 
 ## Repair
 
