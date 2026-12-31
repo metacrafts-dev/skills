@@ -1,5 +1,10 @@
 # pc-docker — scoped, ephemeral test runs on the PC
 
+> Renamed on 2026-12-31: the skill is `docker-runner`, the scripts are `run` / `run-bos`
+> (runtime dir `/root/.cache/tmp/bos-delegate/docker-runner/`) and runs can target the VPS
+> with `--host vps`. This document describes the original PC-only design and keeps its old
+> names; SKILL.md is the current contract.
+
 Design doc, 2026-12-29. Approved in conversation: approach A, cold builds,
 Ubuntu distro removed, Docker Desktop owns the PC side.
 

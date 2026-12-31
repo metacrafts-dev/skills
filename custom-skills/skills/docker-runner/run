@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
-# pc-run <worktree> <log name> <command>: build or test a zooland tree on the owner's PC, in a throwaway container (Docker Desktop).
+# run [--host pc|vps] <worktree> <log name> <command>: build or test a zooland tree in a throwaway container.
+# Default host is the owner's PC (Docker Desktop, over ssh); --host vps runs the same container on this machine's docker.
 # Sends the tree as it is now (uncommitted and new files too, ignored files never) as a git snapshot; no branch, index or stash is touched.
-# The bundle streams to the pcgit volume over ssh stdin — nothing touches C:\. Sources live in the pcwork volume; per-run scratch
+# The bundle streams to the pcgit volume over stdin — nothing touches C:\ on the PC. Sources live in the pcwork volume; per-run scratch
 # (bin/obj/node_modules) dies with the container: cold builds by design (DESIGN.md).
 # Two runs of ONE tree at the same time are fine only when neither builds. Exit code = the command's. Full log: pcwork volume logs/<log name>.log
 set -euo pipefail
+HOST=${DR_HOST:-pc}
+while [ $# -gt 0 ]; do case $1 in --host) HOST=$2; shift 2;; --host=*) HOST=${1#--host=}; shift;; *) break;; esac; done
+case $HOST in
+  pc)  R="ssh -o BatchMode=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=6 pc"; DOCK="docker.exe --context desktop-linux"; XHOST="";;
+  # On the VPS the host resolver is Tailscale's (100.100.100.100), unreachable from the docker bridge, so containers there have
+  # no DNS: run them on the host network and point host.docker.internal at loopback for Testcontainers siblings.
+  vps) R=""; DOCK="docker"; XHOST="--network host --add-host host.docker.internal:127.0.0.1";;
+  *) echo "run: --host must be pc or vps" >&2; exit 2;;
+esac
+# One transport for both hosts: the command string goes over ssh to the PC, or into a local login shell on the VPS.
+dr() { if [ -n "$R" ]; then $R "$1"; else bash -lc "$1"; fi; }
 # A run deletes nothing outside its own tree, never uses sudo and never prunes docker: caches are shared volumes. (2026-12-27: a worker
 # once removed another project's folder on the PC.) The own checkout /z/$N is carved out first; shortcut: catches plain spellings only.
 chk() { grep -qE '(^|[^[:alnum:]_-])(rm|rmdir|shred|truncate|find[^|;&]*-delete)[[:space:]][^|;&]*(/nuget|/pnpm-store|/pip-cache|/root/\.cache/pnpm|/root/go/pkg/mod|/tools|/locks|/git|/z|\.\.)|(^|[^[:alnum:]_-])sudo[[:space:]]|docker[[:space:]]+(system|volume|image|container|network|builder)[[:space:]]+(prune|rm)' <<<"$1"; }
@@ -12,21 +24,20 @@ WT=$(realpath "$1"); LOG=$2; N=$(basename "$WT"); CMD=$3; [[ $N$LOG =~ ^[A-Za-z0
 P=" $CMD "; for e in $(grep -oE '[A-Za-z0-9+/]{40,}={0,2}' <<<"$CMD"); do P+=$'\n'$(base64 -d <<<"$e" 2>/dev/null | tr -d '\0' || true); done
 # carve out the run's own checkout /z/$N (whole token only, so /z/$N-evil is still caught)
 P=" ${P//\/z\/$N\//\/own-tree\/} "; P=${P// \/z\/$N / /own-tree }
-if chk "$P"; then echo "pc-run: refused. The run must not touch shared volumes or another tree's checkout. Report what should go; the orchestrator removes it." >&2; exit 3; fi
+if chk "$P"; then echo "run: refused. The run must not touch shared volumes or another tree's checkout. Report what should go; the orchestrator removes it." >&2; exit 3; fi
 cd "$WT"; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cp "$(git rev-parse --git-path index)" "$T/index"; export GIT_INDEX_FILE=$T/index
 git add -A; TREE=$(git write-tree); unset GIT_INDEX_FILE
 C=$(git -c user.name=snapshot -c user.email=snapshot@localhost commit-tree "$TREE" -p HEAD -m snapshot)
 BASE=$(git rev-parse origin/main)
-R="ssh -o BatchMode=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=6 pc"
-# Which snapshots the PC already has, so the bundle stays incremental.
+# Which snapshots the host already has, so the bundle stays incremental.
 HAV=$(printf %s 'git -C /git/repo.git for-each-ref --format=%H refs/sent 2>/dev/null | tail -n 20' | base64 -w0)
-HAVE=$($R "docker.exe run --rm -v pcgit:/git pc-runner bash -lc 'echo $HAV | base64 -d | bash'" | tr -d '\r' || true)
+HAVE=$(dr "$DOCK run --rm -v pcgit:/git pc-runner bash -lc 'echo $HAV | base64 -d | bash'" | tr -d '\r' || true)
 NOT=(); for h in $HAVE; do git cat-file -e "$h^{commit}" 2>/dev/null && NOT+=("^$h"); done
 git update-ref refs/pcsnap/$N "$C"; git update-ref refs/pcsnap/$N-base "$BASE"
-B=pc-$N-$LOG-$$.bundle
+B=dr-$N-$LOG-$$.bundle
 if git bundle create -q "$T/$B" refs/pcsnap/$N refs/pcsnap/$N-base "${NOT[@]}" 2>"$T/err"; then
-  $R "docker.exe run --rm -i -v pcgit:/git pc-runner bash -lc 'cat > /git/$B'" < "$T/$B"
+  dr "$DOCK run --rm -i -v pcgit:/git pc-runner bash -lc 'cat > /git/$B'" < "$T/$B"
 else grep -q "empty bundle" "$T/err" || { cat "$T/err"; exit 1; }; B=; fi
 CB=$(printf %s "$CMD" | base64 -w0)
 RP=$(cat <<E2
@@ -59,5 +70,5 @@ E2
 )
 RPB=$(printf %s "$RP" | base64 -w0)
 V=(-v pcwork:/z -v pcgit:/git -v pccache-nuget:/nuget -v pccache-pnpm:/pnpm-store -v pccache-pip:/pip-cache -v pccache-pnpm-meta:/root/.cache/pnpm -v pccache-go:/root/go/pkg/mod -v pctools:/tools:ro -v pclocks:/locks -v /var/run/docker.sock:/var/run/docker.sock -e TESTCONTAINERS_RYUK_DISABLED=true -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal)
-$R "docker.exe rm -f pc-$N-$LOG-$$" > /dev/null 2>&1 || true
-$R "docker.exe run --rm --init --name pc-$N-$LOG-$$ ${V[*]} pc-runner bash -lc 'echo $RPB | base64 -d | bash'"
+dr "$DOCK rm -f dr-$N-$LOG-$$" > /dev/null 2>&1 || true
+dr "$DOCK run --rm --init --name dr-$N-$LOG-$$ $XHOST ${V[*]} pc-runner bash -lc 'echo $RPB | base64 -d | bash'"

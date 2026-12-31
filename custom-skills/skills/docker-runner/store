@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# store [--host pc|vps] where | measure | clear <target...> [--yes] [--dry-run]
+# Points at, measures and clears the runner's shared storage on ONE host: docker volumes (caches, toolchains, checkouts, logs,
+# locks, bare repos), the build cache and images. It only ever touches docker objects on that host, never C: on the PC.
+# Targets: nuget pnpm pnpm-meta pip go (or "caches" for all five), work, locks, build, images, images-all, git, tools, all.
+# "all" = caches + work + locks + build + images (dangling only). git, tools and images-all must be named on purpose:
+# they force a full re-bundle, a full toolchain re-download, or the removal of every image this host does not run.
+set -euo pipefail
+HOST=${DR_HOST:-pc}; CMD=""; DRY=0; YES=0; TARGETS=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    --host) HOST=$2; shift 2;;
+    --host=*) HOST=${1#--host=}; shift;;
+    --dry-run|-n) DRY=1; shift;;
+    --yes|-y) YES=1; shift;;
+    -h|--help) CMD=help; shift;;
+    where|measure|clear) [ -n "$CMD" ] || CMD=$1; shift;;
+    *) TARGETS+=("$1"); shift;;
+  esac
+done
+case $HOST in
+  pc)  R="ssh -o BatchMode=yes -o ServerAliveInterval=20 -o ServerAliveCountMax=6 pc"; DOCK="docker.exe --context desktop-linux";;
+  vps) R=""; DOCK="docker";;
+  *) echo "store: --host must be pc or vps" >&2; exit 2;;
+esac
+dr() { if [ -n "$R" ]; then $R "$1"; else bash -lc "$1"; fi; }
+
+# volume | target | what it holds | where a run mounts it
+VOLS=(
+  "pccache-nuget|nuget|NuGet packages (NUGET_PACKAGES)|/nuget"
+  "pccache-pnpm|pnpm|pnpm content-addressable store|/pnpm-store"
+  "pccache-pnpm-meta|pnpm-meta|pnpm registry metadata|/root/.cache/pnpm"
+  "pccache-pip|pip|pip cache (PIP_CACHE_DIR)|/pip-cache"
+  "pccache-go|go|Go module cache (GOMODCACHE)|/root/go/pkg/mod"
+  "pctools|tools|zooland toolchain (read-only)|/tools"
+  "pctoolsbos|tools|Business OS toolchain + gate tools (read-only)|/bos"
+  "pclocks|locks|six run slots + per-tree locks|/locks"
+  "pcwork|work|zooland checkouts + logs|/z"
+  "boswork|work|Business OS checkouts + logs|/z"
+  "pcgit|git|zooland bare repo + refs/sent|/git"
+  "bosgit|git|Business OS bare repo + refs/sent|/git"
+)
+HAVE=$(dr "$DOCK volume ls -q" 2>/dev/null | tr -d '\r' || true)
+exists() { grep -qx "$1" <<<"$HAVE"; }
+data_disk() {
+  if [ "$HOST" = vps ]; then dr "$DOCK info --format '{{.DockerRootDir}}'" 2>/dev/null || echo "unknown"; else
+    echo '%LOCALAPPDATA%\Docker\wsl\disk\docker_data.vhdx'
+  fi
+}
+usage() {
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  echo; echo "targets: nuget pnpm pnpm-meta pip go caches work locks build images images-all git tools all"
+}
+
+case "${CMD:-help}" in
+where)
+  echo "host:        $HOST ($DOCK)"
+  echo "docker data: $(data_disk)"
+  echo "runtime dir: /root/.cache/tmp/bos-delegate/docker-runner"
+  echo "skill dir:   $(cd "$(dirname "$0")" && pwd)"
+  echo
+  printf '%-18s %-10s %-38s %-22s %s\n' VOLUME TARGET HOLDS MOUNTED-AT PRESENT
+  for row in "${VOLS[@]}"; do
+    IFS='|' read -r v t what at <<<"$row"
+    printf '%-18s %-10s %-38s %-22s %s\n' "$v" "$t" "$what" "$at" "$(exists "$v" && echo yes || echo no)"
+  done
+  ;;
+measure)
+  echo "=== docker system df ($HOST) ==="; dr "$DOCK system df" | tr -d '\r'
+  echo; echo "=== per-volume size (read-only mount) ==="
+  if dr "$DOCK image inspect pc-runner" >/dev/null 2>&1; then
+    M=""; for row in "${VOLS[@]}"; do v=${row%%|*}; exists "$v" && M="$M -v $v:/v/$v:ro"; done
+    [ -n "$M" ] && dr "$DOCK run --rm $M pc-runner bash -lc 'du -sh /v/*'" | tr -d '\r' || echo "no volumes yet"
+  else
+    echo "pc-runner image is not on $HOST — per-volume sizes unavailable (run 'store where' for the layout)"
+  fi
+  echo; echo "=== free space ==="
+  if [ "$HOST" = vps ]; then dr "df -h \$(docker info --format '{{.DockerRootDir}}') | tail -1" | tr -d '\r'
+  else dr 'powershell -NoProfile -Command "[math]::Round((Get-PSDrive C).Free/1GB,1)"' | tr -d '\r' | sed 's/$/ GB free on C:/'; fi
+  ;;
+clear)
+  [ ${#TARGETS[@]} -gt 0 ] || { echo "store clear: name at least one target" >&2; usage >&2; exit 2; }
+  VLIST=(); BUILD=0; IMAGES=0
+  for t in "${TARGETS[@]}"; do
+    case $t in
+      nuget|pnpm|pnpm-meta|pip|go) for row in "${VOLS[@]}"; do IFS='|' read -r v tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$v"); done;;
+      caches) for row in "${VOLS[@]}"; do IFS='|' read -r v tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go) VLIST+=("$v");; esac; done;;
+      work|locks|git|tools) for row in "${VOLS[@]}"; do IFS='|' read -r v tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$v"); done;;
+      build) BUILD=1;;
+      images) IMAGES=1;;
+      images-all) IMAGES=2;;
+      all) for row in "${VOLS[@]}"; do IFS='|' read -r v tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go|work|locks) VLIST+=("$v");; esac; done; BUILD=1; IMAGES=1;;
+      *) echo "store clear: unknown target '$t'" >&2; usage >&2; exit 2;;
+    esac
+  done
+  BUSY=$(dr "$DOCK ps --format '{{.Names}} {{.Image}}'" 2>/dev/null | tr -d '\r' | grep -E 'pc-runner|^dr-' || true)
+  if [ -n "$BUSY" ] && [ "$YES" != force ]; then
+    echo "store clear: a run is active on $HOST — refusing:" >&2; echo "$BUSY" >&2
+    echo "wait for it to end (or pass --force to clear anyway)" >&2; exit 3
+  fi
+  echo "host: $HOST"
+  for v in "${VLIST[@]}"; do exists "$v" && echo "  volume  $v" || echo "  volume  $v (absent, nothing to do)"; done
+  [ $BUILD = 1 ] && echo "  build   docker builder prune -af"
+  [ $IMAGES = 1 ] && echo "  images  dangling images only (docker image prune -f)"
+  if [ $IMAGES = 2 ]; then
+    echo "  images  every image except pc-runner (kept: the runner cannot start without it)"
+    dr "$DOCK image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | tr -d '\r' | grep -v '^pc-runner:' | sed 's/^/          /'
+  fi
+  if [ $DRY = 1 ]; then echo "dry run: nothing was deleted"; exit 0; fi
+  [ $YES = 1 ] || { echo "store clear: re-run with --yes to delete (or --dry-run to see this plan only)" >&2; exit 2; }
+  for v in "${VLIST[@]}"; do
+    exists "$v" || continue
+    if dr "$DOCK volume rm $v" >/dev/null 2>&1; then echo "removed volume $v"; else echo "could not remove $v (still referenced by a container?)" >&2; fi
+  done
+  [ $BUILD = 1 ] && { dr "$DOCK builder prune -af" 2>&1 | tr -d '\r' | tail -2; echo "pruned build cache"; }
+  if [ $IMAGES = 1 ]; then dr "$DOCK image prune -f" 2>&1 | tr -d '\r' | tail -2; echo "pruned dangling images"; fi
+  if [ $IMAGES = 2 ]; then
+    for img in $(dr "$DOCK image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | tr -d '\r' | grep -v '^pc-runner:'); do
+      dr "$DOCK image rm $img" >/dev/null 2>&1 && echo "removed image $img" || echo "kept $img (in use)"
+    done
+  fi
+  echo "done. Whatever you cleared is re-downloaded or re-created on the next run (metered data on the PC)."
+  ;;
+help|*) usage;;
+esac

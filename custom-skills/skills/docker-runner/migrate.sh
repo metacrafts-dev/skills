@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Historical: this one-time migration ran before the 2026-12-31 rename to docker-runner; its paths
+# (.../bos-delegate/pc, pc-run, pc-run-bos) are the old names and are kept as written.
 # pc-migrate <step>: one-time move of the PC from bare WSL-Ubuntu runs to scoped Docker Desktop runs.
 # Read DESIGN.md first. Run from the VPS. Steps are idempotent; run them IN THIS ORDER:
 #   precheck | install | save-images | configure | volumes | build | export | deploy | smoke | unregister
