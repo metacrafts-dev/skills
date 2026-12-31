@@ -11,6 +11,27 @@ ext4.vhdx to 77+ GB and jammed the machine. Every build or test on the PC runs i
 a throwaway container under Docker Desktop. Why and what moved where: read
 [`DESIGN.md`](DESIGN.md) once before changing anything here.
 
+## Report missing toolchains to the user — standing order
+
+Before you rely on a run, check that every language/toolchain it needs is actually
+installed: in the runner image or in `pctools`/`pctoolsbos`. If one is missing, or
+would have to be downloaded during the run, **stop and tell the user in the chat, up
+front and prominently** — name what is missing, what it would cost on the PC's metered
+link, and what installing it involves. Never work around it silently: no `apt-get`,
+`pip install`, `go install`, corepack or `GOTOOLCHAIN` auto-download inside a run, and
+never report a run that failed for a missing toolchain as a code failure.
+
+Known gaps (checked 2026-12-31) — report them, don't paper over them:
+
+- **Python packages**: the image has `python3` but no `pip`/`uv`/`poetry`, so a run
+  cannot install Python dependencies at all. `pccache-pip` is mounted but empty.
+- **Go**: no Go toolchain in the image or the tools volumes. `pccache-go` is mounted at
+  `/root/go/pkg/mod` but unused; adding Go also needs `GOTOOLCHAIN=local`, or it
+  fetches toolchains on demand.
+- **Playwright browsers**: cached nowhere, so every web gate re-downloads Chromium (and
+  the `--with-deps` apt packages) into container scratch.
+- **apt**: no apt cache volume, so any `apt-get` inside a run re-downloads its lists.
+
 ## The commands (same CLI as the old bare-WSL scripts)
 
 ```bash
