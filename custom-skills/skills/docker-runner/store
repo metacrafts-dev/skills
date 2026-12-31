@@ -4,7 +4,7 @@
 # locks, bare repos), the build cache and images. It only ever touches docker objects on that host, never C: on the PC.
 # Volumes carry generic names (dr-<lane>-*, dr-cache-*, dr-locks). A host that still has the old pc*/bos* volume and not the
 # new one keeps using the old one; "migrate" copies old -> new when you want the data moved (needs free space, no active run).
-# Targets: nuget pnpm pnpm-meta pip go (or "caches" for all five), work, locks, build, images, images-all, git, tools, all.
+# Targets: nuget pnpm pnpm-meta pip go playwright (or "caches" for all six), work, locks, build, images, images-all, git, tools, all.
 # "all" = caches + work + locks + build + images (dangling only). git, tools and images-all must be named on purpose:
 # they force a full re-bundle, a full toolchain re-download, or the removal of every image this host does not run.
 set -euo pipefail
@@ -41,6 +41,7 @@ ROWS=(
   "dr-cache-pnpm-meta|pccache-pnpm-meta|pnpm-meta|pnpm registry metadata|/root/.cache/pnpm"
   "dr-cache-pip|pccache-pip|pip|pip cache (PIP_CACHE_DIR)|/pip-cache"
   "dr-cache-go|pccache-go|go|Go module cache (GOMODCACHE)|/root/go/pkg/mod"
+  "dr-cache-playwright|-|playwright|Playwright browsers (PLAYWRIGHT_BROWSERS_PATH)|/ms-playwright"
   "dr-locks|pclocks|locks|six run slots + per-lane locks|/locks"
 )
 HAVE=$(dr "$DOCK volume ls -q" 2>/dev/null | tr -d '\r' || true)
@@ -56,7 +57,7 @@ data_disk() {
 }
 usage() {
   sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
-  echo; echo "targets: nuget pnpm pnpm-meta pip go caches work locks build images images-all git tools all"
+  echo; echo "targets: nuget pnpm pnpm-meta pip go playwright caches work locks build images images-all git tools all"
 }
 
 case "${CMD:-help}" in
@@ -91,13 +92,13 @@ clear)
   VLIST=(); BUILD=0; IMAGES=0
   for t in "${TARGETS[@]}"; do
     case $t in
-      nuget|pnpm|pnpm-meta|pip|go) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$n|$l"); done;;
-      caches) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go) VLIST+=("$n|$l");; esac; done;;
+      nuget|pnpm|pnpm-meta|pip|go|playwright) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$n|$l"); done;;
+      caches) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go|playwright) VLIST+=("$n|$l");; esac; done;;
       work|locks|git|tools) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; [ "$tt" = "$t" ] && VLIST+=("$n|$l"); done;;
       build) BUILD=1;;
       images) IMAGES=1;;
       images-all) IMAGES=2;;
-      all) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go|work|locks) VLIST+=("$n|$l");; esac; done; BUILD=1; IMAGES=1;;
+      all) for row in "${ROWS[@]}"; do IFS='|' read -r n l tt _ _ <<<"$row"; case $tt in nuget|pnpm|pnpm-meta|pip|go|playwright|work|locks) VLIST+=("$n|$l");; esac; done; BUILD=1; IMAGES=1;;
       *) echo "store clear: unknown target '$t'" >&2; usage >&2; exit 2;;
     esac
   done

@@ -49,7 +49,7 @@ esac
 # A run deletes nothing outside its own tree, never uses sudo and never prunes docker: caches are shared volumes. (2026-12-27: a
 # worker once removed another project's folder on the PC.) The own checkout /z/$N is carved out first; shortcut: catches plain
 # spellings only.
-chk() { grep -qE '(^|[^[:alnum:]_-])(rm|rmdir|shred|truncate|find[^|;&]*-delete)[[:space:]][^|;&]*(/nuget|/pnpm-store|/pip-cache|/root/\.cache/pnpm|/root/go/pkg/mod|/bos|/tools|/locks|/git|/z|\.\.)|(^|[^[:alnum:]_-])sudo[[:space:]]|docker[[:space:]]+(system|volume|image|container|network|builder)[[:space:]]+(prune|rm)' <<<"$1"; }
+chk() { grep -qE '(^|[^[:alnum:]_-])(rm|rmdir|shred|truncate|find[^|;&]*-delete)[[:space:]][^|;&]*(/nuget|/pnpm-store|/pip-cache|/root/\.cache/pnpm|/root/go/pkg/mod|/ms-playwright|/bos|/tools|/locks|/git|/z|\.\.)|(^|[^[:alnum:]_-])sudo[[:space:]]|docker[[:space:]]+(system|volume|image|container|network|builder)[[:space:]]+(prune|rm)' <<<"$1"; }
 WT=$(realpath "$1"); LOG=$2; N=$(basename "$WT"); CMD=$3; [[ $N$LOG =~ ^[A-Za-z0-9._-]+$ ]]
 P=" $CMD "; for e in $(grep -oE '[A-Za-z0-9+/]{40,}={0,2}' <<<"$CMD"); do P+=$'\n'$(base64 -d <<<"$e" 2>/dev/null | tr -d '\0' || true); done
 # carve out the run's own checkout /z/$N (whole token only, so /z/$N-evil is still caught)
@@ -72,7 +72,7 @@ IMGS=$(dr "$DOCK image ls --format '{{.Repository}}:{{.Tag}}'" 2>/dev/null | tr 
 IMAGE=$(grep -qx "docker-runner:latest" <<<"$IMGS" && echo docker-runner || echo pc-runner)
 VW=$(vol "dr-$LANE-work" "$LW"); VG=$(vol "dr-$LANE-git" "$LG"); VT=$(vol "dr-$LANE-tools" "$LT")
 VCN=$(vol dr-cache-nuget pccache-nuget); VCP=$(vol dr-cache-pnpm pccache-pnpm); VPM=$(vol dr-cache-pnpm-meta pccache-pnpm-meta)
-VPI=$(vol dr-cache-pip pccache-pip); VGO=$(vol dr-cache-go pccache-go); VL=$(vol dr-locks pclocks)
+VPI=$(vol dr-cache-pip pccache-pip); VGO=$(vol dr-cache-go pccache-go); VL=$(vol dr-locks pclocks); VPW=$(vol dr-cache-playwright)
 
 cd "$WT"; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cp "$(git rev-parse --git-path index)" "$T/index"; export GIT_INDEX_FILE=$T/index
@@ -82,7 +82,7 @@ C=$(git -c user.name=snapshot -c user.email=snapshot@localhost commit-tree "$TRE
 [ "$TREE" != "$(git rev-parse "HEAD^{tree}")" ] || C=$(git rev-parse HEAD)
 BASEC=$(git rev-parse "$BASE")
 # Which snapshots the host already has, so the bundle stays incremental.
-HAV=$(printf %s 'git -C /git/repo.git for-each-ref --format=%H refs/sent 2>/dev/null | tail -n 20' | base64 -w0)
+HAV=$(printf %s 'git -C /git/repo.git for-each-ref --sort=-creatordate --count=20 --format="%(objectname)" refs/sent 2>/dev/null' | base64 -w0)
 HAVE=$(dr "$DOCK run --rm -v $VG:/git $IMAGE bash -lc 'echo $HAV | base64 -d | bash'" | tr -d '\r' || true)
 NOT=(); for h in $HAVE; do git cat-file -e "$h^{commit}" 2>/dev/null && NOT+=("^$h"); done
 git update-ref refs/pcsnap/$LANE-$N "$C"; git update-ref refs/pcsnap/$LANE-$N-base "$BASEC"
@@ -133,7 +133,7 @@ grep -aE "^  Failed |Failed!|Passed!|error|^listed|^FAILED|^# (tests|pass|fail|s
 E2
 )
 RPB=$(printf %s "$RP" | base64 -w0)
-V=(-v $VW:/z -v $VG:/git -v $VCN:/nuget -v $VCP:/pnpm-store -v $VPI:/pip-cache -v $VPM:/root/.cache/pnpm -v $VGO:/root/go/pkg/mod -v $VT:$TM:ro -v $VL:/locks -v /var/run/docker.sock:/var/run/docker.sock -e TESTCONTAINERS_RYUK_DISABLED=true -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal)
+V=(-v $VW:/z -v $VG:/git -v $VCN:/nuget -v $VCP:/pnpm-store -v $VPI:/pip-cache -v $VPM:/root/.cache/pnpm -v $VGO:/root/go/pkg/mod -v $VPW:/ms-playwright -e PLAYWRIGHT_BROWSERS_PATH=/ms-playwright -e PLAYWRIGHT_SKIP_BROWSER_GC=1 -v $VT:$TM:ro -v $VL:/locks -v /var/run/docker.sock:/var/run/docker.sock -e TESTCONTAINERS_RYUK_DISABLED=true -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal)
 dr "$DOCK rm -f dr-$LANE-$N-$LOG-$$" > /dev/null 2>&1 || true
 rc=0; dr "$DOCK run --rm --init --name dr-$LANE-$N-$LOG-$$ $XHOST ${V[*]} $IMAGE bash -lc 'echo $RPB | base64 -d | bash'" || rc=$?
 # DR_LOG=<file> (PC_LOG still works): bring the whole log back and end it with exit=<code>, as vq.sh does.

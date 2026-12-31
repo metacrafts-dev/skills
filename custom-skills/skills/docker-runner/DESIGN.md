@@ -53,6 +53,7 @@ since). Metered internet on the PC: package re-downloads are expensive.
 | `pccache-nuget` | `NUGET_PACKAGES` — shared by both projects |
 | `pccache-pnpm` | pnpm store — `store-dir` baked into the runner image |
 | `pccache-pip` | `PIP_CACHE_DIR` |
+| `dr-cache-playwright` | Playwright browsers, `PLAYWRIGHT_BROWSERS_PATH` |
 | `pctools` / `pctoolsbos` | dotnet/node/pnpm (zooland) / BOS toolchain + gate tools |
 | `pclocks` | 6 run slots, per-tree locks, BOS `alone` lock — shared |
 

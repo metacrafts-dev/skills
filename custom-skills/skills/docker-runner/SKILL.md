@@ -30,8 +30,8 @@ Known gaps (checked 2026-12-31) — report them, don't paper over them:
 - **Go**: no Go toolchain in the image or the tools volumes. `dr-cache-go` is mounted at
   `/root/go/pkg/mod` but unused; adding Go also needs `GOTOOLCHAIN=local`, or it
   fetches toolchains on demand.
-- **Playwright browsers**: cached nowhere, so every web gate re-downloads Chromium (and
-  the `--with-deps` apt packages) into container scratch.
+- **Playwright system packages**: browsers are cached (`dr-cache-playwright`), but
+  `--with-deps` / `install-deps` still re-downloads the apt packages on every run.
 - **apt**: no apt cache volume, so any `apt-get` inside a run re-downloads its lists.
 - **VPS gate tools**: both toolchain volumes are provisioned on the VPS (2026-12-31,
   `tools-setup`), but `/bos/tools` (`dotnet-ef`, `heavy`, `squawk`) are project artifacts copied
@@ -78,7 +78,7 @@ Generic everywhere, legacy as a fallback — nothing was copied and nothing brea
 
 - **Volumes**: `dr-<lane>-work`, `dr-<lane>-git`, `dr-<lane>-tools`, plus the shared
   `dr-cache-nuget`, `dr-cache-pnpm`, `dr-cache-pnpm-meta`, `dr-cache-pip`, `dr-cache-go`,
-  `dr-locks`. A host that has the old `pc*`/`bos*` volume and not the new name keeps using the
+  `dr-cache-playwright`, `dr-locks`. A host that has the old `pc*`/`bos*` volume and not the new name keeps using the
   old one; `store where` prints which name is in use, and `store migrate` copies old → new
   (needs free space and no active run; `--drop-legacy` removes the old volume afterwards).
 - **Image**: `docker-runner:latest`, falling back to `pc-runner` where that tag is missing. Both
@@ -106,6 +106,8 @@ build IO, its file share is 5–10× slower): `dr-<lane>-work` sources+logs,
 `dr-<lane>-git` bare repos + `refs/sent` (incremental bundles), `dr-cache-nuget`,
 `dr-cache-pnpm` (pnpm store), `dr-cache-pnpm-meta` (pnpm metadata cache, `/root/.cache/pnpm`),
 `dr-cache-pip`, `dr-cache-go` (Go module cache, `/root/go/pkg/mod`),
+`dr-cache-playwright` (browsers, `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`, browser GC off so one
+run never deletes another's version),
 `dr-<lane>-tools` (ro), `dr-locks` (6 slots). `store where` prints the same table with the
 legacy name, the name actually in use, mount paths and presence; `store measure` adds sizes
 and free space.
