@@ -7,7 +7,7 @@ set -euo pipefail
 # A run deletes nothing outside its own tree and never uses sudo or docker clean-up: caches are shared volumes and the toolchain is
 # a read-only volume (2026-12-27: a worker once removed the other project's folder on the PC). The own checkout /z/$N is carved out
 # first; shortcut: catches plain spellings, not a determined script.
-chk() { grep -qE '(^|[^[:alnum:]_-])(rm|rmdir|shred|truncate|find[^|;&]*-delete)[[:space:]][^|;&]*(/nuget|/pnpm-store|/pip-cache|/bos|/tools|/locks|/git|/z|\.\.)|(^|[^[:alnum:]_-])sudo[[:space:]]|docker[[:space:]]+(system|volume|image|container|network|builder)[[:space:]]+(prune|rm)' <<<"$1"; }
+chk() { grep -qE '(^|[^[:alnum:]_-])(rm|rmdir|shred|truncate|find[^|;&]*-delete)[[:space:]][^|;&]*(/nuget|/pnpm-store|/pip-cache|/root/\.cache/pnpm|/root/go/pkg/mod|/bos|/tools|/locks|/git|/z|\.\.)|(^|[^[:alnum:]_-])sudo[[:space:]]|docker[[:space:]]+(system|volume|image|container|network|builder)[[:space:]]+(prune|rm)' <<<"$1"; }
 WT=$(realpath "$1"); LOG=$2; N=$(basename "$WT"); [[ $N$LOG =~ ^[A-Za-z0-9._-]+$ ]]
 P=" $3 "; for e in $(grep -oE '[A-Za-z0-9+/]{40,}={0,2}' <<<"$3"); do P+=$'\n'$(base64 -d <<<"$e" 2>/dev/null | tr -d '\0' || true); done
 # carve out the run's own checkout /z/$N (whole token only, so /z/$N-evil is still caught)
@@ -39,7 +39,9 @@ git -C \$G update-ref refs/sent/$C $C; git -C \$G update-ref refs/sent/$BASE $BA
 [ -d \$Z/$N ] || git -C \$G worktree add -q --detach \$Z/$N $C
 cd \$Z/$N; [ "\$(git rev-parse HEAD)" = "$C" ] || git checkout -q --force --detach $C; git clean -fdq; git -C . update-ref refs/remotes/origin/dev $BASE
 flock -u 9; exec 9>&-
-export PATH=/bos/tools:/bos/toolchain/dotnet:/bos/toolchain/node/bin:/bos/toolchain/bin:/usr/local/bin:/usr/bin:/bin DOTNET_ROOT=/bos/toolchain/dotnet DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 CI=1 MSBUILDDISABLENODEREUSE=1 bos_tools_dir=/bos/tools NUGET_PACKAGES=/nuget PIP_CACHE_DIR=/pip-cache
+export PATH=/bos/tools:/bos/toolchain/dotnet:/bos/toolchain/node/bin:/bos/toolchain/bin:/usr/local/bin:/usr/bin:/bin DOTNET_ROOT=/bos/toolchain/dotnet DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 CI=1 MSBUILDDISABLENODEREUSE=1 bos_tools_dir=/bos/tools NUGET_PACKAGES=/nuget PIP_CACHE_DIR=/pip-cache GOMODCACHE=/root/go/pkg/mod
+# pnpm >= 12 reads its global config from ~/.config/pnpm/config.yaml; the image's rc (store-dir) is ignored, so point pnpm at the shared store volume.
+mkdir -p /root/.config/pnpm; echo 'storeDir: /pnpm-store' > /root/.config/pnpm/config.yaml
 # PC_ALONE=1 (a full run) waits until every other Business OS run on the PC has ended and holds new ones back meanwhile.
 exec 6>/locks/bos-alone.next; flock 6; exec 7>/locks/bos-alone.lock; flock $([ -n "${PC_ALONE:-}" ] && echo -x 7 || echo "-s 7; exec 6>&-")
 # At most 6 runs at once on the PC: take the first free slot; a run ends after 90 minutes. The command must not inherit the slot (8>&-)
@@ -59,7 +61,7 @@ echo "pc exit \$X"; grep -aE "^  Failed |Failed!|Passed!|error|^listed|^FAILED|^
 E2
 )
 RPB=$(printf %s "$RP" | base64 -w0)
-V=(-v boswork:/z -v bosgit:/git -v pccache-nuget:/nuget -v pccache-pnpm:/pnpm-store -v pccache-pip:/pip-cache -v pctoolsbos:/bos:ro -v pclocks:/locks -v /var/run/docker.sock:/var/run/docker.sock -e TESTCONTAINERS_RYUK_DISABLED=true -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal)
+V=(-v boswork:/z -v bosgit:/git -v pccache-nuget:/nuget -v pccache-pnpm:/pnpm-store -v pccache-pip:/pip-cache -v pccache-pnpm-meta:/root/.cache/pnpm -v pccache-go:/root/go/pkg/mod -v pctoolsbos:/bos:ro -v pclocks:/locks -v /var/run/docker.sock:/var/run/docker.sock -e TESTCONTAINERS_RYUK_DISABLED=true -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal)
 $R "docker.exe rm -f pc-$N-$LOG-$$" > /dev/null 2>&1 || true
 rc=0; $R "docker.exe run --rm --init --name pc-$N-$LOG-$$ ${V[*]} pc-runner bash -lc 'echo $RPB | base64 -d | bash'" || rc=$?
 # PC_LOG=<file>: bring the whole log back and end it with exit=<code>, as vq.sh does.

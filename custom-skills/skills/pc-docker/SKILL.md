@@ -40,7 +40,9 @@ the janitor; it also deletes streamed bundles older than 12 h).
 Volumes (all inside the Docker Desktop disk image — never bind-mount C:\ for
 build IO, its file share is 5–10× slower): `pcwork`/`boswork` sources+logs,
 `pcgit`/`bosgit` bare repos + `refs/sent` (incremental bundles), `pccache-nuget`,
-`pccache-pnpm`, `pccache-pip`, `pctools`/`pctoolsbos` (ro), `pclocks` (6 slots).
+`pccache-pnpm` (pnpm store), `pccache-pnpm-meta` (pnpm metadata cache, `/root/.cache/pnpm`),
+`pccache-pip`, `pccache-go` (Go module cache, `/root/go/pkg/mod`),
+`pctools`/`pctoolsbos` (ro), `pclocks` (6 slots).
 
 ## Invariants
 
