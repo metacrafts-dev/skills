@@ -86,7 +86,7 @@ Generic everywhere, legacy as a fallback — nothing was copied and nothing brea
 - **Summary line**: `run exit <code>`, followed by the legacy `pc exit <code>` so in-flight
   briefs keep working (`DR_LEGACY=0` prints only the new line).
 - **Env vars**: `DR_ALONE` / `DR_LOG` / `DR_HOST` / `DR_LANE` / `DR_SWEEP` /
-  `DR_MAX_UNTRACKED_MB`; `PC_ALONE`, `PC_LOG` and `DR_HOST`'s old spelling still work.
+  `DR_MAX_UNTRACKED_MB`; the old `PC_ALONE` and `PC_LOG` still work.
 - **Paths**: `run-bos` and the symlinks `pc-run`, `pc-run-bos`, `pc-run-win` and
   `.../bos-delegate/pc` stay, so old briefs keep resolving.
 
